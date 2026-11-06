@@ -390,28 +390,33 @@ static NSArray *getOneShotEffectsTable(NSDictionary *rowDict) {
     int count = sizeof(systemEventTypes) / sizeof(systemEventTypes[0]);
     
     NSMutableArray<NSDictionary *> *submenu = [NSMutableArray array];
+    void (^addSystemEvent)(MFSystemDefinedEventType, NSEventModifierFlags) = ^(MFSystemDefinedEventType type, NSEventModifierFlags flags) {
+        NSDictionary *actionDict = @{
+            kMFActionDictKeyType: kMFActionDictTypeSystemDefinedEvent,
+            kMFActionDictKeySystemDefinedEventVariantType: @(type),
+            kMFActionDictKeySystemDefinedEventVariantModifierFlags: @(flags),
+        };
+        NSAttributedString *shortcutString = getShortcutString(actionDict, NO);
+        NSString *shortcutStringRaw = [shortcutString stringWithAttachmentDescriptions];
+        [submenu addObject:@{
+            @"uiAttributed": shortcutString,
+            @"tool": stringf(MFLocalizedString(@"effect.apple-shortcut.hint", @""), shortcutStringRaw),
+            @"dict": actionDict
+        }];
+    };
     for (int i = 0; i < count; i++) {
-        
         MFSystemDefinedEventType type = systemEventTypes[i];
-        
         if (type == separator) {
             [submenu addObject:separatorEffectsTableEntry()];
         } else {
-            NSDictionary *actionDict = @{
-                kMFActionDictKeyType: kMFActionDictTypeSystemDefinedEvent,
-                kMFActionDictKeySystemDefinedEventVariantType: @(type),
-                kMFActionDictKeySystemDefinedEventVariantModifierFlags: @(0),
-            };
-    
-            NSAttributedString *shortcutString = getShortcutString(actionDict, NO);
-            NSString *shortcutStringRaw = [shortcutString stringWithAttachmentDescriptions];
-            [submenu addObject:@{
-                @"uiAttributed": shortcutString,
-                @"tool": stringf(MFLocalizedString(@"effect.apple-shortcut.hint", @""), shortcutStringRaw),
-                @"dict": actionDict
-            }];
+            addSystemEvent(type, 0);
         }
     }
+    
+    /// Shift+Option volume keys step by a quarter of the normal amount.
+    NSEventModifierFlags fineVolumeFlags = NSEventModifierFlagShift | NSEventModifierFlagOption;
+    addSystemEvent(kMFSystemEventTypeVolumeDown, fineVolumeFlags);
+    addSystemEvent(kMFSystemEventTypeVolumeUp, fineVolumeFlags);
     
     [oneShotEffectsTable insertObject:@{
         @"ui": MFLocalizedString(@"effect.apple-keys-submenu", @"Note: This is the title for a hidden submenu that lets you remap your buttons to keyboard keys that only appear on Apple Keyboards such as the 'Brightness Up' or 'Do Not Disturb' keys. (You can hold option (⎇) to reveal the submenu)"),
