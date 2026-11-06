@@ -15,6 +15,7 @@
 #import "Modifiers.h"
 #import "Remap.h"
 #import "Constants.h"
+#import "VolumeStepFilter.h"
 
 #import "Logging.h"
 /*
@@ -357,7 +358,9 @@ static MFMenuCommandState MFMenuCommandStateForShortcut(pid_t pid, NSString *com
             NSNumber *type = actionDict[kMFActionDictKeySystemDefinedEventVariantType];
             NSNumber *flags = actionDict[kMFActionDictKeySystemDefinedEventVariantModifierFlags];
             
-            postSystemDefinedEvent(type.unsignedIntValue, flags.unsignedIntValue);
+            if (isWantedSystemDefinedEvent(type.unsignedIntValue)) {
+                postSystemDefinedEvent(type.unsignedIntValue, flags.unsignedIntValue);
+            }
             
         } else if ([actionType isEqualToString:kMFActionDictTypeMouseButtonClicks]) {
             
@@ -390,6 +393,12 @@ static MFMenuCommandState MFMenuCommandStateForShortcut(pid_t pid, NSString *com
 }
 
 #pragma mark - System defined events
+
+static bool isWantedSystemDefinedEvent(MFSystemDefinedEventType type) {
+    if (type != kMFSystemEventTypeVolumeUp && type != kMFSystemEventTypeVolumeDown) return true;
+    static MFVolumeStepFilter filter = {0};
+    return MFVolumeStepFilterAccept(&filter, CACurrentMediaTime(), type == kMFSystemEventTypeVolumeUp ? 1 : -1);
+}
 
 static void postSystemDefinedEvent(MFSystemDefinedEventType type, NSEventModifierFlags modifierFlags) {
     /// The timestamps, and location, and even the keyUp event seem to be unnecessary. Just trying stuff to try and fix weird bug where music is louder for a few seconds after starting it with a systemDefinedEvent.

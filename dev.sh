@@ -200,6 +200,11 @@ do_scroll_tests() {
     -o "$test_dir/ring-motion-replay"
   "$test_dir/ring-motion-replay" Tests/ScrollTraces/*.jsonl
 
+  clang -std=c11 -Wall -Wextra -Werror \
+    Tests/VolumeStepFilterTests.c \
+    -o "$test_dir/volume-step-filter-tests"
+  "$test_dir/volume-step-filter-tests"
+
   python3 Tests/RingCaptureAnalyzerTests.py
 
   rm -rf "$test_dir"
