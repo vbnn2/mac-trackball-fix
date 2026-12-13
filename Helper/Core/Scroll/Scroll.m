@@ -99,7 +99,7 @@ static MFRingMotionConfig ringMotionConfigSnapshot(ScrollConfig *config) {
         .releaseTimeConstantSeconds = config.velocityFilterReleaseTimeConstant,
         .initialVelocityIntervalSeconds = config.isolatedTickVelocityInterval,
         .startDecaySeconds = config.stableInitialResponseBaseDurationMax,
-        .slowCadenceDurationRatio = config.stableSlowCadenceBaseDurationRatio,
+        .sparseRetention = 0.6,
         .slowCadenceDurationMaximumSeconds = config.stableSlowCadenceBaseDurationMax,
         .cadenceEstimateAlpha = config.stableSlowCadenceEstimateAlpha,
         .cadenceMemorySeconds = config.stableSlowCadenceMemoryMaxInterval,

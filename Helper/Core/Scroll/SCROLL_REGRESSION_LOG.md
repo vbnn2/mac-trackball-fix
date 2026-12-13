@@ -3607,3 +3607,62 @@ Remaining tradeoffs: a correlation-miss TB800 report or an effect report no long
 wake-ramp shaping, so an isolated miss during sparse motion may look like a short normal-smoothness burst. Non-Regular
 curves with a linear drag base curve now also get the velocity-continuous retarget. The four kept `stable*` bound
 names are now misnomers. Fallback output cadence is no longer logged; only `MFSCROLL_LATENCY` remains for it.
+
+## 2026-12-14 — slow ring-live reports pulsed instead of gliding (cadence-retention decay)
+
+Symptom: after ring-live became the only TB800 engine, the owner reported that slow scrolling felt like "a bunch of
+small line jumps" instead of the legacy glide, while fast scrolling, stops and reversals felt good.
+
+Evidence (`capture-12-13-2351-slow.log`, plan `12-13-ring-live-slow-and-bursts`; helper PID `10964`): 216 paired
+reports (103 vertical, 113 horizontal), 100% HID pairing, zero sign mismatch, overflow or carry drop, first output p50
+5.4-5.5 ms / p95 9.8-12.2 ms, queue p50 0.6 ms, renderer at 120 Hz with an 8.333 ms maximum gap, no recovery or tap
+disable. Delivery was healthy; the symptom is response shape. Retention (velocity just before a report divided by
+the velocity just after the previous live same-direction report) over vertical 100-250 ms gaps was p10 0.044 /
+p50 0.210, a ~4.8x pulse per report; 30 of 52 vertical live reports in that band were shortened by the continuity
+floor (`continuityDecayLimited=1`, pinned near 439 px/s), and 14 of 24 vertical reports in 250-500 ms reopened as
+stopped at 35.153 px / 439.419 px/s. Horizontal 30-100 ms gaps retained p10 0.283 / p50 0.430.
+
+Root cause: sparse decay was `cadence x 0.75`, so retention `exp(-dt/tau)` could never exceed `exp(-1/0.75) = 0.26`
+at full weight; it faded out with `slowBlend` near 21.7 reports/s, and the 2026-09-06 continuity floor then shortened
+every live sparse response toward the 439 px/s opening velocity. A first-order response whose tau is shorter than the
+report cadence can only pulse.
+
+Change (`RingMotionModel.h`, `RingScrollRenderer.m`, `Scroll.m`, `ScrollConfig.swift`, tests):
+
+- Sparse decay targets a retention `r` per measured interval: `tau = min(cadenceEstimate, interval) / -ln(r)`,
+  weighted by cadence confidence and clamped to `[sparseDecayMinimum, sparseDecayMaximum]`; `slowBlend` is removed
+  and fast friction alone fades it out between 20 and 50 reports/s. `MFRingMotionConfig.sparseRetention` replaces
+  `sparseCadenceOverlapRatio`; `ringMotionConfigSnapshot` passes `0.6` until the Slow Smoothness slider is mapped.
+  The decay cap is the unscaled 900 ms (was `0.9 s x 0.75 = 675 ms`, which would clip cadences above 345 ms at
+  `r = 0.6`); the fixtures' retention is identical with either cap.
+- The shorter current interval wins over the cadence average so a slow-to-fast report shortens tau on the same
+  report (2026-07-25). Using the averaged cadence alone made the first 40 ms report after 200 ms cadence reach only
+  632 px/s versus 1,629 px/s before; with the interval it reaches 1,785 px/s.
+- The continuity floor applies only to live reports without an established cadence (`hasMeasuredCadence` false or
+  confidence 0). Established streams keep their retained carry.
+- The live one-pixel responsiveness bound counts the visible carry that the same tau emits in the two-callback
+  window, as the continuity floor already did. Counting only the impulse capped tau near 150-270 ms for small slow
+  impulses and held vertical retention at p50 0.53.
+- `MFSCROLL_RING_OPENING ... retentionDecay=1 tauMs velocityAfter` marks live reports on the retention decay.
+
+Preserved behavior: one analytic first-order state per axis, no second smoothing layer, reservoir, timer or count
+gate. Stopped openings and every reversal keep the normal 35.153 px distance at the 439.419 px/s opening velocity and
+the three-pixel stopped visibility rule. Area-preserving tau conversion, velocity and remaining-area caps, fast
+friction, cadence memory and stale taper, atomic reversal, vertical frequency preservation, axis independence and
+target/config resets are unchanged.
+
+Verification: replay of the two captures (default replay config, which reproduced the capture before the change)
+now gives vertical 100-250 ms retention p10 0.389 / p50 0.557 (was 0.067 / 0.210) and horizontal 30-100 ms p10
+0.407 / p50 0.556 (was 0.301 / 0.425), with zero stopped openings after a live report in either band. Vertical
+reports in 250-500 ms that reopen as stopped fall from 15/24 to 3/24 (two reversals and one report after a stopped
+opening). `Tests/ScrollTraces/2026-12-13-raw-slow-{vertical,horizontal}.jsonl` assert p10 >= 0.35, p50 >= 0.55 and
+zero stopped reports in band; the previous model fails them. `./dev.sh scroll-tests`, `./dev.sh build` (Release)
+and `./dev.sh debug build` pass. Not deployed; the physical regression pass is plan STEP-05.
+
+Remaining tradeoffs: the 2026-09-06 sequence-1878 shape (340 ms gap, 1.513 px carry, measured cadence) now glides at
+77 px/s with 302 ms tau instead of opening at 452 px/s, and a sweep across the one-pixel boundary steps from the
+stopped opening to the retention decay; the first live report after a stopped opening is therefore gentler than
+before and the "slow start" class of 2026-09-04..09-06 must be re-checked by feel. The post-stop coast grows: at
+`r = 0.6` about 1.5 report distances remain at the last report (replay median 22.5 px vertical / 55 px horizontal,
+max 84.5 / 72.9 px, versus 20.2 / 38.1 and 73.9 / 63.9 before). Steady medium speed (about 17 reports/s) peaks
+lower (1,420 versus 1,624 px/s in a synthetic run) because the same area is spread over a longer tau.

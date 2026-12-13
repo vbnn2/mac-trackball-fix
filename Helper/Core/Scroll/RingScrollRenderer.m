@@ -401,6 +401,11 @@ typedef struct {
                       sequence, update.decaySeconds * 1000.0,
                       update.velocityAfterPixelsPerSecond);
         }
+        if (update.retentionDecay) {
+            DDLogInfo("MFSCROLL_RING_OPENING: sequence=%llu retentionDecay=1 tauMs=%.3f velocityAfter=%.3f",
+                      sequence, update.decaySeconds * 1000.0,
+                      update.velocityAfterPixelsPerSecond);
+        }
         if (update.stoppedOpeningDistanceRaised) {
             DDLogInfo("MFSCROLL_RING_OPENING: sequence=%llu stoppedOpeningDistanceRaised=1 pxPerUnit=%.3f tauMs=%.3f",
                       sequence, update.pixelsPerUnit, update.decaySeconds * 1000.0);

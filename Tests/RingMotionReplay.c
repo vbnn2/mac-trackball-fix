@@ -44,6 +44,7 @@ static bool lineHasKind(const char *line, const char *kind) {
 typedef struct RetentionSample {
     double gapSeconds;
     double retention;
+    bool stopped;
 } RetentionSample;
 
 static int compareDoubles(const void *a, const void *b) {
@@ -85,6 +86,8 @@ static int replay(const char *path) {
     MFRingMotionUpdate previousUpdate = { 0 };
     double retentionMinimumGapSeconds = NAN;
     double retentionMaximumGapSeconds = NAN;
+    double minimumRetentionP10 = 0.0;
+    double minimumRetentionP50 = 0.0;
 
     while (fgets(line, sizeof(line), file) != NULL) {
         if (lineHasKind(line, "session") && strstr(line, "\"event\":\"reset\"") != NULL) {
@@ -111,6 +114,8 @@ static int replay(const char *path) {
                 retentionMinimumGapSeconds = minimumGapMs / 1000.0;
                 retentionMaximumGapSeconds = maximumGapMs / 1000.0;
             }
+            readNumber(line, "\"minimumP10\":", &minimumRetentionP10);
+            readNumber(line, "\"minimumP50\":", &minimumRetentionP50);
             continue;
         }
         if (!lineHasKind(line, "input")) continue;
@@ -159,6 +164,7 @@ static int replay(const char *path) {
                 .gapSeconds = update.reportIntervalSeconds,
                 .retention = fabs(update.velocityBeforePixelsPerSecond
                     / previousUpdate.velocityAfterPixelsPerSecond),
+                .stopped = update.startsFromStoppedOutput,
             };
         }
         previousUpdate = update;
@@ -217,19 +223,27 @@ static int replay(const char *path) {
     }
     double retentions[512];
     size_t retentionCount = 0;
+    size_t stoppedCount = 0;
     for (size_t index = 0; index < retentionSampleCount; index++) {
         RetentionSample sample = retentionSamples[index];
         if (sample.gapSeconds > retentionMinimumGapSeconds
             && sample.gapSeconds <= retentionMaximumGapSeconds) {
             retentions[retentionCount++] = sample.retention;
+            stoppedCount += sample.stopped;
         }
     }
     if (retentionCount > 0) {
-        printf("RingMotionReplay: retention fixture=%s gapMs=(%.0f,%.0f] n=%zu p10=%.3f p50=%.3f\n",
+        double p10 = percentile(retentions, retentionCount, 0.10);
+        double p50 = percentile(retentions, retentionCount, 0.50);
+        printf("RingMotionReplay: retention fixture=%s gapMs=(%.0f,%.0f] n=%zu p10=%.3f p50=%.3f stopped=%zu\n",
                path, retentionMinimumGapSeconds * 1000.0,
                retentionMaximumGapSeconds * 1000.0, retentionCount,
-               percentile(retentions, retentionCount, 0.10),
-               percentile(retentions, retentionCount, 0.50));
+               p10, p50, stoppedCount);
+        if (p10 < minimumRetentionP10 || p50 < minimumRetentionP50
+            || (minimumRetentionP50 > 0.0 && stoppedCount > 0)) {
+            fprintf(stderr, "RingMotionReplay: slow reports pulse in %s\n", path);
+            return 1;
+        }
     }
     printf("RingMotionReplay: PASS fixture=%s inputs=%zu skipped=%zu resets=%zu reversals=%zu maxRemainingPx=%.3f outputPx=%.3f\n",
            path, inputs, skippedInputs, resets, reversals,

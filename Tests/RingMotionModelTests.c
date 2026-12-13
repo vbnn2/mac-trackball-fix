@@ -63,7 +63,7 @@ static void testCurrentUIParameterMapping(void) {
     assert(fabs(config.visibilityWindowSeconds - (2.0 / 144.0)) < 1e-12);
     assert(fabs(config.minimumVisibleOutputPixels - 1.0) < 1e-12);
     assert(fabs(config.minimumStoppedOpeningVisibleOutputPixels - 3.0) < 1e-12);
-    assert(fabs(config.sparseDecayMaximumSeconds - 0.675) < 1e-12);
+    assert(fabs(config.sparseDecayMaximumSeconds - 0.900) < 1e-12);
     assert(fabs(config.maximumInitialDistancePixels - 300.0) < 1e-12);
     assert(fabs(config.maximumOutputVelocityPixelsPerSecond - 15000.0) < 1e-9);
     assert(fabs(config.maximumRemainingDistancePixels - 525.0) < 1e-9);
@@ -477,6 +477,7 @@ static void testCapturedWeakContinuityAndBoundarySweep(void) {
     config.accelerationGamma = 1.908799647984;
     config.normalDecaySeconds = 0.070885;
     double previousDecay = 0.0;
+    bool previousStopped = true;
     for (int i = 0; i <= 10000; i++) {
         // Sweep through the former one-pixel cliff and well into live overlap.
         double area = i * 0.001;
@@ -495,18 +496,20 @@ static void testCapturedWeakContinuityAndBoundarySweep(void) {
         assert(fabs(update.remainingDistancePixels
                     - area - update.pixelsPerUnit) < 1e-9);
         assert(update.carryDroppedPixels == 0.0);
-        // More retained continuity may smoothly lengthen the response, but
-        // crossing one pixel must not suddenly restore maximum sparse decay.
+        // More retained continuity may only lengthen the response. Above one
+        // pixel this established cadence keeps its retention decay instead of
+        // the continuity floor, so only the stopped boundary may step.
         if (i > 0) {
             assert(update.decaySeconds >= previousDecay - 1e-12);
-            assert(update.decaySeconds - previousDecay < 0.00002);
+            assert(update.startsFromStoppedOutput != previousStopped
+                   || update.decaySeconds - previousDecay < 0.00002);
         }
         previousDecay = update.decaySeconds;
+        previousStopped = update.startsFromStoppedOutput;
+        assert(update.retentionDecay == !update.startsFromStoppedOutput);
         if (i == 1513) {
-            assert(update.continuityOpeningDecayLimited);
+            assert(!update.continuityOpeningDecayLimited);
             assert(!update.startsFromStoppedOutput);
-            assert(fabs(update.velocityAfterPixelsPerSecond) > 430.0);
-            assert(update.decaySeconds < 0.055);
             printf("Captured 1878: distance=%.3f retained=%.3f tauMs=%.3f velocity=%.3f\n",
                    update.pixelsPerUnit, area, update.decaySeconds * 1000.0,
                    fabs(update.velocityAfterPixelsPerSecond));

@@ -113,4 +113,4 @@
 {"kind":"input","timestamp":15.645172,"axis":"horizontal","rawUnits":1,"cgLine":7,"cgPoint":80,"source":"hid"}
 {"kind":"input","timestamp":15.651196,"axis":"horizontal","rawUnits":1,"cgLine":8,"cgPoint":85,"source":"hid"}
 {"kind":"input","timestamp":15.716158,"axis":"horizontal","rawUnits":1,"cgLine":8,"cgPoint":85,"source":"hid"}
-{"kind":"expected","invariant":"retention","minGapMs":30,"maxGapMs":100}
+{"kind":"expected","invariant":"retention","minGapMs":30,"maxGapMs":100,"minimumP10":0.35,"minimumP50":0.55}

@@ -471,9 +471,7 @@ import Cocoa
     @objc let stableSlowCadenceMemoryMaxInterval: TimeInterval = 1.5
     @objc let stableSlowCadenceEstimateAlpha: Double = 0.5
 
-    /// The HybridCurve's drag portion extends beyond its base duration, so target 75% of the observed cadence here.
     /// The cap limits the tail after a single very sparse report; incoming input always replans it immediately.
-    @objc let stableSlowCadenceBaseDurationRatio: Double = 0.75
     @objc let stableSlowCadenceBaseDurationMax: TimeInterval = 900.0 / 1000.0
 
     /// Keep the first report bounded even though the sustained speed ceiling is intentionally high. The first report

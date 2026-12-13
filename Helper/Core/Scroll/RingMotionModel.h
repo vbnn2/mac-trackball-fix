@@ -34,7 +34,7 @@ typedef struct MFRingMotionConfig {
     double minimumStoppedOpeningVisibleOutputPixels;
     double sparseDecayMinimumSeconds;
     double sparseDecayMaximumSeconds;
-    double sparseCadenceOverlapRatio;
+    double sparseRetention;
     double sparseBlendEndSpeedUnitsPerSecond;
     double cadenceEstimateAlpha;
     double cadenceMemorySeconds;
@@ -55,7 +55,7 @@ typedef struct MFRingMotionUIParameters {
     double releaseTimeConstantSeconds;
     double initialVelocityIntervalSeconds;
     double startDecaySeconds;
-    double slowCadenceDurationRatio;
+    double sparseRetention;
     double slowCadenceDurationMaximumSeconds;
     double cadenceEstimateAlpha;
     double cadenceMemorySeconds;
@@ -97,6 +97,7 @@ typedef struct MFRingMotionUpdate {
     bool stoppedOpeningVelocityDecayLimited;
     bool continuityOpeningDecayLimited;
     bool stoppedOpeningDistanceRaised;
+    bool retentionDecay;
     double reportIntervalSeconds;
     double rawSpeedUnitsPerSecond;
     double filteredSpeedUnitsPerSecond;
@@ -190,9 +191,8 @@ static inline MFRingMotionConfig MFRingMotionConfigFromUI(
         /// physical setting that avoided the captured two-pixel start notch.
         .minimumStoppedOpeningVisibleOutputPixels = 3.0,
         .sparseDecayMinimumSeconds = fmax(ui.startDecaySeconds, normalDecay),
-        .sparseDecayMaximumSeconds = ui.slowCadenceDurationMaximumSeconds
-            * ui.slowCadenceDurationRatio,
-        .sparseCadenceOverlapRatio = ui.slowCadenceDurationRatio,
+        .sparseDecayMaximumSeconds = ui.slowCadenceDurationMaximumSeconds,
+        .sparseRetention = ui.sparseRetention,
         .sparseBlendEndSpeedUnitsPerSecond = adaptiveInputSpeed,
         .cadenceEstimateAlpha = ui.cadenceEstimateAlpha,
         .cadenceMemorySeconds = ui.cadenceMemorySeconds,
@@ -216,7 +216,7 @@ static inline MFRingMotionConfig MFRingMotionConfigDefault(void) {
         .releaseTimeConstantSeconds = 0.020,
         .initialVelocityIntervalSeconds = 0.200,
         .startDecaySeconds = 0.080,
-        .slowCadenceDurationRatio = 0.75,
+        .sparseRetention = 0.6,
         .slowCadenceDurationMaximumSeconds = 0.900,
         .cadenceEstimateAlpha = 0.5,
         .cadenceMemorySeconds = 1.5,
@@ -265,8 +265,9 @@ static inline bool MFRingMotionConfigIsValid(const MFRingMotionConfig *config) {
         && config->sparseDecayMinimumSeconds > 0.0
         && isfinite(config->sparseDecayMaximumSeconds)
         && config->sparseDecayMaximumSeconds >= config->sparseDecayMinimumSeconds
-        && isfinite(config->sparseCadenceOverlapRatio)
-        && config->sparseCadenceOverlapRatio >= 0.0
+        && isfinite(config->sparseRetention)
+        && config->sparseRetention > 0.0
+        && config->sparseRetention < 1.0
         && isfinite(config->sparseBlendEndSpeedUnitsPerSecond)
         && config->sparseBlendEndSpeedUnitsPerSecond > 0.0
         && isfinite(config->cadenceEstimateAlpha)
@@ -438,17 +439,17 @@ static inline MFRingMotionUpdate MFRingMotionApplyReport(
 
     double decay = config->startDecaySeconds;
     if (!isFirstReport) {
+        /// Keep sparseRetention of the velocity until the next report so slow
+        /// reports glide instead of pulsing. A shorter current interval wins
+        /// so acceleration shortens tau on the same report (2026-07-25).
         double sparseDecay = hasMeasuredCadence
             ? MFRingMotionClamp(
-                cadenceEstimate * config->sparseCadenceOverlapRatio,
+                fmin(cadenceEstimate, interval) / -log(config->sparseRetention),
                 config->sparseDecayMinimumSeconds,
                 config->sparseDecayMaximumSeconds)
             : config->normalDecaySeconds;
-        double slowBlend = MFRingMotionSmoothstep(
-            config->sparseBlendEndSpeedUnitsPerSecond, 0.0, responseSpeed);
-        double sparseWeight = slowBlend * cadenceConfidence;
         decay = config->normalDecaySeconds
-            + (sparseDecay - config->normalDecaySeconds) * sparseWeight;
+            + (sparseDecay - config->normalDecaySeconds) * cadenceConfidence;
 
         /// A fast physical ring already supplies dense continued input. Reduce
         /// software tail time as speed rises so the explicit velocity ceiling
@@ -466,8 +467,12 @@ static inline MFRingMotionUpdate MFRingMotionApplyReport(
     /// response time—not its total area—so integer output cannot remain at zero
     /// beyond the two-callback responsiveness gate. Once the prior response is
     /// effectively stopped, require three pixels in that same window. Live
-    /// sparse motion keeps the original one-pixel rule and its longer overlap.
+    /// sparse motion keeps the original one-pixel rule and its longer overlap,
+    /// counting the visible carry that the same tau emits in that window.
     double impulseDistance = pixelsPerUnit * fabs((double)report.signedUnits);
+    double visibleCarry = startsFromStoppedOutput ? 0.0 : fmax(0.0,
+        previousRemainingDistance - config->minimumVisibleOutputPixels);
+    double responseArea = impulseDistance + visibleCarry;
     bool responsivenessDecayLimited = false;
     bool stoppedOpeningResponsivenessDecayLimited = false;
     double minimumResponsiveOutput = startsFromStoppedOutput
@@ -475,7 +480,7 @@ static inline MFRingMotionUpdate MFRingMotionApplyReport(
         : config->minimumVisibleOutputPixels;
     if (impulseDistance > minimumResponsiveOutput) {
         double maximumResponsiveDecay = -config->visibilityWindowSeconds
-            / log1p(-minimumResponsiveOutput / impulseDistance);
+            / log1p(-minimumResponsiveOutput / responseArea);
         if (decay > maximumResponsiveDecay) {
             decay = maximumResponsiveDecay;
             responsivenessDecayLimited = true;
@@ -491,7 +496,9 @@ static inline MFRingMotionUpdate MFRingMotionApplyReport(
     /// 440 px/s in the same physical capture.
     bool stoppedOpeningVelocityDecayLimited = false;
     bool continuityOpeningDecayLimited = false;
-    if (!isFirstReport && impulseDistance > 0.0) {
+    bool retentionDecay = !startsFromStoppedOutput && hasMeasuredCadence
+        && cadenceConfidence > 0.0;
+    if (!isFirstReport && !retentionDecay && impulseDistance > 0.0) {
         double initialSpeedRatio = config->initialSpeedUnitsPerSecond
             / config->referenceSpeedUnitsPerSecond;
         double normalOpeningDistancePerUnit =
@@ -508,19 +515,13 @@ static inline MFRingMotionUpdate MFRingMotionApplyReport(
             /// boundary this joins the existing impulse-velocity rule exactly;
             /// dominant old motion preserves increasingly more sparse overlap.
             /// Never shorten a response already above the opening envelope.
-            double visibleCarry = fmax(0.0, previousRemainingDistance
-                - config->minimumVisibleOutputPixels);
-            double openingWeight = impulseDistance
-                / (impulseDistance + visibleCarry);
-            double naturalVelocity = (visibleCarry + impulseDistance)
-                / decay;
+            /// Established cadence skips this and keeps its retention decay.
+            double openingWeight = impulseDistance / responseArea;
+            double naturalVelocity = responseArea / decay;
             minimumOpeningVelocity = naturalVelocity + openingWeight
                 * fmax(0.0, minimumOpeningVelocity - naturalVelocity);
         }
         if (minimumOpeningVelocity > 0.0) {
-            double responseArea = impulseDistance
-                + (startsFromStoppedOutput ? 0.0 : fmax(0.0,
-                    previousRemainingDistance - config->minimumVisibleOutputPixels));
             double maximumOpeningDecay = responseArea
                 / minimumOpeningVelocity;
             if (decay > maximumOpeningDecay) {
@@ -589,6 +590,7 @@ static inline MFRingMotionUpdate MFRingMotionApplyReport(
         stoppedOpeningVelocityDecayLimited;
     update.continuityOpeningDecayLimited = continuityOpeningDecayLimited;
     update.stoppedOpeningDistanceRaised = stoppedOpeningDistanceRaised;
+    update.retentionDecay = retentionDecay;
     update.reportIntervalSeconds = interval;
     update.rawSpeedUnitsPerSecond = rawSpeed;
     update.filteredSpeedUnitsPerSecond = filteredSpeed;
