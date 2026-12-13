@@ -3532,3 +3532,30 @@ the reference sensitivity and existing output ceilings remain intact. Physical s
 both horizontal directions, overlapping Wheel/Pan, target/display switches, and app/effect compatibility require
 a live feel check. `system_profiler SPDisplaysDataType` listed only the GPU, with no active display, so the helper
 was not restarted into the previously documented no-display startup assertion. No physical outcome is claimed.
+
+## 2026-12-13 — ring-live is the only TB800 engine in every build (selector and ring-shadow removed)
+
+Symptom/evidence: the owner reported horizontal scrolling jumping back and forth during a one-way swipe. The capture
+`/tmp/mac-trackball-fix-scroll.log` (helper PID `1760`, `22:32`) showed `engine=legacy` on all 311 reports. The
+installed `/Applications` build `24834` was built without `DEBUG`, so the `#if DEBUG` engine selector was compiled
+out and `MFRingScrollEngine=ring-live` was ignored. The same capture showed the raw Consumer Pan stream itself
+flipping sign mid-swipe (4–21-count opposite bursts starting about `5 ms` after max-rate reports, zero raw/CG sign
+mismatches); each flip triggered legacy `MFSCROLL_DIRECTION action=cancel-old-session`.
+
+Root cause: the ring-live renderer was development-gated and every Release build silently fell back to legacy.
+
+Change (`Scroll.m`, `dev.sh`, `Tests/ring_capture_analyzer.py`; plan `12-13-retire-legacy-scroll` STEP-01): delete
+the startup selector, `MFRingScrollEngine`/`MMF_RING_SCROLL_ENGINE` and the `ring-shadow` diagnostics queue. The
+renderer is always created; eligible TB800 reports always route to ring-live in Debug and Release. Ineligible
+reports still log `MFSCROLL_RING_ROUTE` with their reason and fall through to the TouchAnimator path on the same
+report. Startup logs `MFSCROLL_RING_ENGINE engineVersion=2 action=start engine=ring-live`. `./dev.sh ring-engine` is
+removed. The analyzer accepts the new record and, when it has rolled out of a bounded capture, infers ring-live from
+live model records.
+
+Preserved behavior: ring-live gating (exact TB800, paired raw HID, Regular custom acceleration, no effect), routing
+reasons, fallback for effects, System acceleration, non-Regular curves, other devices and correlation misses, and
+the shared display link are unchanged. No jump/misread filter is added; horizontal re-test on ring-live follows in
+STEP-05.
+
+Verification: `./dev.sh scroll-tests` passes; `./dev.sh build` and `CONFIG=Release ./dev.sh build` both report
+`BUILD SUCCEEDED`; `git diff --check` passes. Not yet deployed; physical verification is STEP-05.

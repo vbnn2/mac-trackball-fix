@@ -242,9 +242,13 @@ def analyze(lines: Iterable[str]) -> dict[str, object]:
     fallback_reason_counts = Counter(
         entry.get("reason", "unknown") for entry in fallback_routes
     )
-    selected_engine = (
-        engine_selections[-1].get("selected") if engine_selections else None
-    )
+    if engine_selections:
+        latest_selection = engine_selections[-1]
+        selected_engine = (
+            latest_selection.get("selected") or latest_selection.get("engine")
+        )
+    else:
+        selected_engine = "ring-live" if live_model_records else None
 
     return {
         "schema": "mf-ring-capture-summary-v4",

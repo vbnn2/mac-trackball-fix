@@ -23,7 +23,6 @@
 #   logs-record-snapshot  Refresh the readable log without stopping the recorder
 #   logs-record-stop  Stop background recording and print the saved file path
 #   ring-capture-report [file]  Summarize raw-HID/CG pairing from a scroll capture
-#   ring-engine [legacy|ring-shadow|ring-live]  Show/set the Debug helper engine for its next restart
 #   clean     Wipe DerivedData for this project
 
 set -euo pipefail
@@ -584,23 +583,6 @@ case "${1:-run}" in
     python3 Tests/ring_capture_analyzer.py "$capture_file"
     ;;
 
-  ring-engine)
-    ring_engine="${2:-}"
-    if [ -z "$ring_engine" ]; then
-      configured_engine="$(defaults read "$HELPER_LABEL" MFRingScrollEngine 2>/dev/null || true)"
-      echo "${configured_engine:-legacy}"
-      exit 0
-    fi
-    case "$ring_engine" in
-      legacy|ring-shadow|ring-live) ;;
-      *) die "Engine must be legacy, ring-shadow, or ring-live" ;;
-    esac
-    defaults write "$HELPER_LABEL" MFRingScrollEngine "$ring_engine"
-    echo "==> Debug ring engine set to: $ring_engine"
-    echo "    Restart with './dev.sh run' for the immutable startup selection to take effect"
-    [ "$ring_engine" != "ring-live" ] \
-      || echo "    ring-live is TB800-only, independent Wheel/Raw-Pan, Regular custom-acceleration-only"
-    ;;
 
   stop)
     do_stop

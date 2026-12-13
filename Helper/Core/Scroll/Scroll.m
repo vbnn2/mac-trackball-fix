@@ -57,34 +57,6 @@ static CGEventSourceRef _eventSource;
 
 static dispatch_queue_t _scrollQueue;
 
-typedef NS_ENUM(NSInteger, MFRingScrollEngineMode) {
-    kMFRingScrollEngineModeLegacy = 0,
-    kMFRingScrollEngineModeShadow,
-    kMFRingScrollEngineModeLive,
-};
-
-/// Development selection is read once at helper startup. Release builds and
-/// missing/invalid values always use legacy, making rollback a restart-only
-/// operation with no mutable engine authority inside a session.
-static MFRingScrollEngineMode _ringScrollEngineMode =
-    kMFRingScrollEngineModeLegacy;
-static NSString *_ringScrollEngineName = @"legacy";
-
-/// Phase 3 shadow renderer. The scroll queue produces immutable reports and
-/// reset generations; this queue is the sole owner of model state. It never
-/// posts events or calls TouchAnimator, so legacy output remains authoritative.
-static dispatch_queue_t _ringShadowQueue;
-static uint64_t _ringShadowGeneration = 1;
-static MFRingAxis _ringShadowInputAxis = kMFRingAxisNone;
-
-/// The fields below are touched only by `_ringShadowQueue`.
-static MFRingMotionState _ringShadowState;
-static BOOL _ringShadowStateInitialized;
-static double _ringShadowIntegratedOutputPixels;
-static double _ringShadowDirectionIntegratedOutputPixels;
-static double _ringShadowPeakVelocityPixelsPerSecond;
-static double _ringShadowMaximumRemainingPixels;
-
 /// Phase 4/5 vertical and horizontal live renderer. It shares TouchAnimator's
 /// DisplayLink and serial queue so axis, cancellation, and fallback transitions
 /// cannot briefly run two independent output producers.
@@ -170,51 +142,6 @@ static CFTimeInterval _legacyOutputIntervalSum;
 static CFTimeInterval _legacyOutputMaxGap;
 static int64_t _legacyOutputPixelSum;
 
-static void configureRingScrollEngine(void) {
-    NSString *requestedEngine = nil;
-#if DEBUG
-    requestedEngine = NSProcessInfo.processInfo.environment[@"MMF_RING_SCROLL_ENGINE"];
-    if (requestedEngine.length == 0) {
-        requestedEngine = [NSUserDefaults.standardUserDefaults
-            stringForKey:@"MFRingScrollEngine"];
-    }
-#endif
-
-    if ([requestedEngine isEqualToString:@"ring-shadow"]) {
-        _ringScrollEngineMode = kMFRingScrollEngineModeShadow;
-        _ringScrollEngineName = @"ring-shadow";
-    } else if ([requestedEngine isEqualToString:@"ring-live"]) {
-        _ringScrollEngineMode = kMFRingScrollEngineModeLive;
-        _ringScrollEngineName = @"ring-live";
-    } else {
-        _ringScrollEngineMode = kMFRingScrollEngineModeLegacy;
-        _ringScrollEngineName = @"legacy";
-    }
-
-    DDLogInfo("MFSCROLL_RING_ENGINE: engineVersion=1 action=select requested=%{public}@ selected=%{public}@ debugBuild=%d legacyFallback=1 verticalOnly=0 horizontalPan=1 independentAxes=1",
-              requestedEngine ?: @"default",
-              _ringScrollEngineName,
-#if DEBUG
-              1
-#else
-              0
-#endif
-    );
-}
-
-static double ringShadowRefreshRate(CGDirectDisplayID displayID) {
-    double refreshRate = 0.0;
-    CGDisplayModeRef mode = CGDisplayCopyDisplayMode(displayID);
-    if (mode != NULL) {
-        refreshRate = CGDisplayModeGetRefreshRate(mode);
-        CGDisplayModeRelease(mode);
-    }
-    /// Adaptive-refresh modes can report zero. A prediction needs only a
-    /// documented nominal interval; captured frame schedules remain the gate
-    /// for refresh independence.
-    return refreshRate > 0.0 ? refreshRate : 120.0;
-}
-
 static MFRingMotionConfig ringMotionConfigSnapshot(ScrollConfig *config) {
     return MFRingMotionConfigFromUI((MFRingMotionUIParameters) {
         .sensitivity = config.u_sensitivity,
@@ -231,211 +158,6 @@ static MFRingMotionConfig ringMotionConfigSnapshot(ScrollConfig *config) {
         .cadenceEstimateAlpha = config.stableSlowCadenceEstimateAlpha,
         .cadenceMemorySeconds = config.stableSlowCadenceMemoryMaxInterval,
         .maximumSpeedSetting = config.u_maxSpeed,
-    });
-}
-
-/// Must be called on `_scrollQueue`. Dispatching reset and report blocks from
-/// the same producer preserves their order without synchronously waiting on the
-/// diagnostics queue.
-static void ringShadowReset_Unsafe(NSString *reason) {
-    if (_ringShadowQueue == nil) return;
-
-    _ringShadowGeneration += 1;
-    _ringShadowInputAxis = kMFRingAxisNone;
-    uint64_t generation = _ringShadowGeneration;
-    NSString *reasonSnapshot = [reason copy];
-    dispatch_async(_ringShadowQueue, ^{
-        double predictedTotal = _ringShadowIntegratedOutputPixels;
-        if (_ringShadowStateInitialized) {
-            predictedTotal += copysign(
-                MFRingMotionRemainingDistance(&_ringShadowState),
-                _ringShadowState.velocityPixelsPerSecond);
-        }
-        double remainingSigned = _ringShadowStateInitialized
-            ? copysign(MFRingMotionRemainingDistance(&_ringShadowState),
-                       _ringShadowState.velocityPixelsPerSecond)
-            : 0.0;
-        DDLogInfo("MFSCROLL_RING_COMPARE: engineVersion=1 engine=ring-shadow action=reset generation=%llu reason=%{public}@ sessionNetIntegratedPx=%.3f directionIntegratedPx=%.3f remainingSignedPx=%.3f sessionNetPredictedTotalPx=%.3f directionPredictedTotalPx=%.3f peakVelocity=%.3f maximumRemainingPx=%.3f legacyAuthoritative=1",
-                  generation,
-                  reasonSnapshot,
-                  _ringShadowIntegratedOutputPixels,
-                  _ringShadowDirectionIntegratedOutputPixels,
-                  remainingSigned,
-                  predictedTotal,
-                  _ringShadowDirectionIntegratedOutputPixels + remainingSigned,
-                  _ringShadowPeakVelocityPixelsPerSecond,
-                  _ringShadowMaximumRemainingPixels);
-        MFRingMotionReset(&_ringShadowState, generation);
-        _ringShadowStateInitialized = YES;
-        _ringShadowIntegratedOutputPixels = 0.0;
-        _ringShadowDirectionIntegratedOutputPixels = 0.0;
-        _ringShadowPeakVelocityPixelsPerSecond = 0.0;
-        _ringShadowMaximumRemainingPixels = 0.0;
-    });
-}
-
-static void ringShadowObserve_Unsafe(MFRingCGObservation observation,
-                                     MFRingAxis axis,
-                                     MFDirection direction,
-                                     CFTimeInterval timestamp,
-                                     double inputQueueDelayMs,
-                                     CGDirectDisplayID displayID,
-                                     ScrollConfig *config) {
-    if (_ringScrollEngineMode != kMFRingScrollEngineModeShadow) {
-        return;
-    }
-    if (!observation.isTargetDevice || observation.correlation.signedUnits == 0) {
-        return;
-    }
-
-    BOOL isRegularCustomAcceleration =
-        config.animationCurve == kMFScrollAnimationCurveNameLowInertia
-        && !config.useAppleAcceleration
-        && _modifications.effectMod == kMFScrollEffectModificationNone;
-    if (!isRegularCustomAcceleration
-        || !MFRingCorrelationHasRawMotionUnits(observation.correlation)) {
-        if (_ringShadowInputAxis != kMFRingAxisNone) {
-            ringShadowReset_Unsafe(@"ineligible-path");
-        }
-        return;
-    }
-
-    if (_ringShadowInputAxis != kMFRingAxisNone
-        && _ringShadowInputAxis != axis) {
-        ringShadowReset_Unsafe(@"axis-change");
-    }
-    _ringShadowInputAxis = axis;
-
-    int directionSign = direction == kMFDirectionUp
-        || direction == kMFDirectionRight ? 1 : -1;
-    int64_t signedUnits = llabs(observation.correlation.signedUnits)
-        * directionSign;
-    uint64_t generation = _ringShadowGeneration;
-    uint64_t sequence = observation.sequence;
-    MFRingInputSource source = observation.correlation.source;
-    MFRingMotionConfig modelConfig = MFRingMotionConfigForAxis(
-        ringMotionConfigSnapshot(config), axis);
-    double refreshRate = ringShadowRefreshRate(displayID);
-
-    dispatch_async(_ringShadowQueue, ^{
-        if (!_ringShadowStateInitialized
-            || _ringShadowState.generation != generation) {
-            MFRingMotionReset(&_ringShadowState, generation);
-            _ringShadowStateInitialized = YES;
-            _ringShadowIntegratedOutputPixels = 0.0;
-            _ringShadowDirectionIntegratedOutputPixels = 0.0;
-            _ringShadowPeakVelocityPixelsPerSecond = 0.0;
-            _ringShadowMaximumRemainingPixels = 0.0;
-        }
-
-        if (_ringShadowState.hasAcceptedReport
-            && timestamp > _ringShadowState.lastAcceptedReportTimestamp) {
-            MFRingMotionFrame elapsed = MFRingMotionAdvance(
-                &_ringShadowState,
-                timestamp - _ringShadowState.lastAcceptedReportTimestamp);
-            if (elapsed.accepted) {
-                _ringShadowIntegratedOutputPixels += elapsed.distancePixels;
-                _ringShadowDirectionIntegratedOutputPixels += elapsed.distancePixels;
-            }
-        }
-
-        MFRingMotionUpdate update = MFRingMotionApplyReport(
-            &modelConfig,
-            &_ringShadowState,
-            (MFRingMotionReport) {
-                .generation = generation,
-                .timestamp = timestamp,
-                .signedUnits = signedUnits,
-                .preserveLowSpeedReversalFrequency = axis == kMFRingAxisVertical,
-            });
-        if (!update.accepted) {
-            DDLogInfo("MFSCROLL_RING_MODEL: engineVersion=1 engine=ring-shadow sequence=%llu generation=%llu action=reject staleGeneration=%d invalidTimestamp=%d legacyAuthoritative=1",
-                      sequence,
-                      generation,
-                      update.staleGeneration,
-                      update.invalidTimestamp);
-            return;
-        }
-        if (update.directionChanged) {
-            _ringShadowDirectionIntegratedOutputPixels = 0.0;
-        }
-
-        _ringShadowPeakVelocityPixelsPerSecond = MAX(
-            _ringShadowPeakVelocityPixelsPerSecond,
-            fabs(update.velocityAfterPixelsPerSecond));
-        _ringShadowMaximumRemainingPixels = MAX(
-            _ringShadowMaximumRemainingPixels,
-            update.remainingDistancePixels);
-
-        MFRingMotionState firstFrameState = _ringShadowState;
-        MFRingMotionFrame firstFrame = MFRingMotionAdvance(
-            &firstFrameState,
-            1.0 / refreshRate);
-        double remainingSigned = copysign(
-            update.remainingDistancePixels,
-            update.velocityAfterPixelsPerSecond);
-        double sessionNetPredictedTotal = _ringShadowIntegratedOutputPixels
-            + remainingSigned;
-        double directionPredictedTotal =
-            _ringShadowDirectionIntegratedOutputPixels + remainingSigned;
-        double stopTimeMs = fabs(update.velocityAfterPixelsPerSecond) > 1.0
-            ? update.decaySeconds
-                * log(fabs(update.velocityAfterPixelsPerSecond)) * 1000.0
-            : 0.0;
-        NSString *axisName = axis == kMFRingAxisVertical
-            ? @"vertical" : @"horizontal";
-        NSString *sourceName = source == kMFRingInputSourceHID
-            ? @"hid" : @"cg-line-fallback";
-
-        DDLogInfo("MFSCROLL_RING_MODEL: engineVersion=1 engine=ring-shadow sequence=%llu generation=%llu source=%{public}@ axis=%{public}@ direction=%d directionChanged=%d units=%lld queueMs=%.3f dtMs=%.3f rawOmega=%.3f filteredOmega=%.3f cadenceMs=%.3f cadenceConfidence=%.3f pxPerUnit=%.3f tauMs=%.3f responsivenessDecayLimited=%d startsFromStoppedOutput=%d stoppedOpeningResponsivenessDecayLimited=%d stoppedOpeningVelocityDecayLimited=%d velocityBefore=%.3f carriedVelocity=%.3f impulseVelocity=%.3f velocityAfter=%.3f remainingPx=%.3f velocityLimited=%d carryDroppedPx=%.3f legacyAuthoritative=1",
-                  sequence,
-                  generation,
-                  sourceName,
-                  axisName,
-                  directionSign,
-                  update.directionChanged,
-                  signedUnits,
-                  inputQueueDelayMs,
-                  isfinite(update.reportIntervalSeconds)
-                      ? update.reportIntervalSeconds * 1000.0 : -1.0,
-                  update.rawSpeedUnitsPerSecond,
-                  update.filteredSpeedUnitsPerSecond,
-                  update.cadenceEstimateSeconds * 1000.0,
-                  update.cadenceConfidence,
-                  update.pixelsPerUnit,
-                  update.decaySeconds * 1000.0,
-                  update.responsivenessDecayLimited,
-                  update.startsFromStoppedOutput,
-                  update.stoppedOpeningResponsivenessDecayLimited,
-                  update.stoppedOpeningVelocityDecayLimited,
-                  update.velocityBeforePixelsPerSecond,
-                  update.carriedVelocityPixelsPerSecond,
-                  update.impulseVelocityPixelsPerSecond,
-                  update.velocityAfterPixelsPerSecond,
-                  update.remainingDistancePixels,
-                  update.velocityLimited,
-                  update.carryDroppedPixels);
-        if (update.lowSpeedReversalFrequencyPreserved) {
-            DDLogInfo("MFSCROLL_RING_FREQUENCY: engine=ring-shadow sequence=%llu generation=%llu axis=%{public}@ action=preserve-slow-reversal rawOmega=%.3f filteredOmega=%.3f cadenceMs=%.3f",
-                      sequence, generation, axisName, update.rawSpeedUnitsPerSecond,
-                      update.filteredSpeedUnitsPerSecond,
-                      update.cadenceEstimateSeconds * 1000.0);
-        }
-        DDLogInfo("MFSCROLL_RING_COMPARE: engineVersion=1 engine=ring-shadow action=prediction sequence=%llu generation=%llu display=%u frameHz=%.3f firstFramePx=%.3f velocityEnvelope=%.3f sessionNetIntegratedPx=%.3f directionIntegratedPx=%.3f remainingSignedPx=%.3f sessionNetPredictedTotalPx=%.3f directionPredictedTotalPx=%.3f predictedStopMs=%.3f reversalLatencyMs=%.3f maximumRemainingPx=%.3f legacyAuthoritative=1",
-                  sequence,
-                  generation,
-                  displayID,
-                  refreshRate,
-                  firstFrame.accepted ? firstFrame.distancePixels : 0.0,
-                  _ringShadowPeakVelocityPixelsPerSecond,
-                  _ringShadowIntegratedOutputPixels,
-                  _ringShadowDirectionIntegratedOutputPixels,
-                  remainingSigned,
-                  sessionNetPredictedTotal,
-                  directionPredictedTotal,
-                  stopTimeMs,
-                  update.directionChanged ? 0.0 : -1.0,
-                  _ringShadowMaximumRemainingPixels);
     });
 }
 
@@ -580,8 +302,7 @@ static void sendRingLiveOutput(int64_t dx,
 
 /// Must be called on `_scrollQueue`.
 static void ringLiveReset_Unsafe(NSString *reason) {
-    if (_ringScrollEngineMode != kMFRingScrollEngineModeLive
-        || _ringLiveRenderer == nil) {
+    if (_ringLiveRenderer == nil) {
         return;
     }
     _ringLiveGeneration += 1;
@@ -590,9 +311,9 @@ static void ringLiveReset_Unsafe(NSString *reason) {
     [_ringLiveRenderer resetToGeneration:_ringLiveGeneration reason:reason];
 }
 
-/// Returns YES only when the development-gated renderer has accepted complete
+/// Returns YES only when the ring-live renderer has accepted complete
 /// authority for this physical report. A NO return continues immediately into
-/// the unchanged legacy pipeline.
+/// the TouchAnimator fallback pipeline.
 static BOOL ringLiveTryHandle_Unsafe(MFRingCGObservation observation,
                                      MFRingAxis axis,
                                      MFDirection direction,
@@ -601,9 +322,6 @@ static BOOL ringLiveTryHandle_Unsafe(MFRingCGObservation observation,
                                      double inputQueueDelayMs,
                                      CGDirectDisplayID displayID,
                                      ScrollConfig *config) {
-    if (_ringScrollEngineMode != kMFRingScrollEngineModeLive) {
-        return NO;
-    }
 
     NSString *axisName = axis == kMFRingAxisHorizontal
         ? @"horizontal" : @"vertical";
@@ -788,15 +506,7 @@ static void startSettlingTailMicroGlide(int64_t distance,
     ///  For multithreading while still retaining control over execution order.
     dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, -1);
     _scrollQueue = dispatch_queue_create("com.nuebling.mac-mouse-fix.helper.scroll", attr);
-    configureRingScrollEngine();
-    if (_ringScrollEngineMode == kMFRingScrollEngineModeShadow) {
-        _ringShadowQueue = dispatch_queue_create(
-            "com.nuebling.mac-mouse-fix.helper.scroll.ring-shadow",
-            dispatch_queue_attr_make_with_qos_class(
-                DISPATCH_QUEUE_SERIAL,
-                QOS_CLASS_USER_INITIATED,
-                -1));
-    }
+    DDLogInfo("MFSCROLL_RING_ENGINE: engineVersion=2 action=start engine=ring-live fallback=touch-animator horizontalPan=1 independentAxes=1");
     _scrollInputObservationStartTime = CACurrentMediaTime();
     _previousPhysicalScrollInputTime = 0;
 
@@ -831,10 +541,8 @@ static void startSettlingTailMicroGlide(int64_t distance,
     
     /// Create animator
     _animator = [[TouchAnimator alloc] init];
-    if (_ringScrollEngineMode == kMFRingScrollEngineModeLive) {
-        _ringLiveRenderer = [[RingScrollRenderer alloc]
-            initWithDisplayLink:_animator.displayLink];
-    }
+    _ringLiveRenderer = [[RingScrollRenderer alloc]
+        initWithDisplayLink:_animator.displayLink];
 
     /// Create initial config instance
     ///     Edit: I don't think this makes sense. `_scrollConfig` will be retrieved as necessary on first consecutive ticks
@@ -856,7 +564,6 @@ void resetState_Sync(void) {
 }
 void resetState_Unsafe(void) {
     DDLogDebug("Scroll.m: reset-animator");
-    ringShadowReset_Unsafe(@"session-reset");
     ringLiveReset_Unsafe(@"session-reset");
     /// A zoom gesture is intentionally longer-lived than an individual animator response,
     /// but any explicit session reset still needs a terminal phase before stale callbacks are
@@ -1151,7 +858,7 @@ static CGEventRef eventTapCallback(CGEventTapProxy proxy, CGEventType type, CGEv
             ? correlation.hidToCGSeconds * 1000.0
             : -1.0;
         DDLogInfo("MFSCROLL_RING_INPUT: engineVersion=1 engine=%{public}@ sequence=%llu generation=%llu source=%{public}@ rawSequence=%llu device=%llu axis=%{public}@ units=%lld hidToCGMs=%.6f magnitudeMatch=%d cgLine=%lld cgPoint=%lld cgFixed=%.3f target=%{public}@ window=%lld display=%u",
-                  _ringScrollEngineName,
+                  @"ring-live",
                   ringObservation.sequence,
                   ringObservation.generation,
                   source,
@@ -1431,17 +1138,6 @@ static void heavyProcessing(CGEventRef event,
     
     scrollDirection = [ScrollUtility directionForInputAxis:inputAxis inputDelta:scrollDelta invertSetting:_scrollConfig.u_invertDirection horizontalModifier:(_modifications.effectMod == kMFScrollEffectModificationHorizontalScroll)]; /// Why do we need to get the scrollDirection again? We already calculated it during the "preliminary scrollAnalysis". Can it ever change betweent he 2 times we calculate it?
 
-    /// Phase 3: submit the same physical report to the new engine after the
-    /// authoritative path has resolved config/modifiers/direction, but before
-    /// any legacy compatibility classifier can consume it. The shadow owns no
-    /// output API and cannot alter any value read below.
-    ringShadowObserve_Unsafe(ringObservation,
-                             ringAxis,
-                             scrollDirection,
-                             tickTS,
-                             inputQueueDelayMs,
-                             ringDisplayID,
-                             _scrollConfig);
     if (ringLiveTryHandle_Unsafe(ringObservation,
                                  ringAxis,
                                  scrollDirection,
