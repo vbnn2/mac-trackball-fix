@@ -41,6 +41,22 @@ static bool lineHasKind(const char *line, const char *kind) {
         && strstr(line, pattern) != NULL;
 }
 
+typedef struct RetentionSample {
+    double gapSeconds;
+    double retention;
+} RetentionSample;
+
+static int compareDoubles(const void *a, const void *b) {
+    double x = *(const double *)a;
+    double y = *(const double *)b;
+    return (x > y) - (x < y);
+}
+
+static double percentile(double *values, size_t count, double fraction) {
+    qsort(values, count, sizeof(*values), compareDoubles);
+    return values[(size_t)(fraction * (double)(count - 1) + 0.5)];
+}
+
 static int replay(const char *path) {
     FILE *file = fopen(path, "r");
     if (file == NULL) {
@@ -64,6 +80,11 @@ static int replay(const char *path) {
     int previousInputSign = 0;
     double outputPixels = 0.0;
     double maximumRemainingPixels = 0.0;
+    RetentionSample retentionSamples[512];
+    size_t retentionSampleCount = 0;
+    MFRingMotionUpdate previousUpdate = { 0 };
+    double retentionMinimumGapSeconds = NAN;
+    double retentionMaximumGapSeconds = NAN;
 
     while (fgets(line, sizeof(line), file) != NULL) {
         if (lineHasKind(line, "session") && strstr(line, "\"event\":\"reset\"") != NULL) {
@@ -78,7 +99,18 @@ static int replay(const char *path) {
             }
             hasPreviousTimestamp = false;
             previousInputSign = 0;
+            previousUpdate = (MFRingMotionUpdate) { 0 };
             resets += 1;
+            continue;
+        }
+        if (lineHasKind(line, "expected") && strstr(line, "\"invariant\":\"retention\"") != NULL) {
+            double minimumGapMs;
+            double maximumGapMs;
+            if (readNumber(line, "\"minGapMs\":", &minimumGapMs)
+                && readNumber(line, "\"maxGapMs\":", &maximumGapMs)) {
+                retentionMinimumGapSeconds = minimumGapMs / 1000.0;
+                retentionMaximumGapSeconds = maximumGapMs / 1000.0;
+            }
             continue;
         }
         if (!lineHasKind(line, "input")) continue;
@@ -118,6 +150,18 @@ static int replay(const char *path) {
             fclose(file);
             return 1;
         }
+        if (previousUpdate.accepted
+            && !previousUpdate.startsFromStoppedOutput
+            && !previousUpdate.directionChanged
+            && !update.directionChanged
+            && retentionSampleCount < sizeof(retentionSamples) / sizeof(*retentionSamples)) {
+            retentionSamples[retentionSampleCount++] = (RetentionSample) {
+                .gapSeconds = update.reportIntervalSeconds,
+                .retention = fabs(update.velocityBeforePixelsPerSecond
+                    / previousUpdate.velocityAfterPixelsPerSecond),
+            };
+        }
+        previousUpdate = update;
         inputs += 1;
         previousTimestamp = timestamp;
         hasPreviousTimestamp = true;
@@ -170,6 +214,22 @@ static int replay(const char *path) {
         fprintf(stderr, "RingMotionReplay: %zu invisible first frames in %s\n",
                 firstFrameFailures, path);
         return 1;
+    }
+    double retentions[512];
+    size_t retentionCount = 0;
+    for (size_t index = 0; index < retentionSampleCount; index++) {
+        RetentionSample sample = retentionSamples[index];
+        if (sample.gapSeconds > retentionMinimumGapSeconds
+            && sample.gapSeconds <= retentionMaximumGapSeconds) {
+            retentions[retentionCount++] = sample.retention;
+        }
+    }
+    if (retentionCount > 0) {
+        printf("RingMotionReplay: retention fixture=%s gapMs=(%.0f,%.0f] n=%zu p10=%.3f p50=%.3f\n",
+               path, retentionMinimumGapSeconds * 1000.0,
+               retentionMaximumGapSeconds * 1000.0, retentionCount,
+               percentile(retentions, retentionCount, 0.10),
+               percentile(retentions, retentionCount, 0.50));
     }
     printf("RingMotionReplay: PASS fixture=%s inputs=%zu skipped=%zu resets=%zu reversals=%zu maxRemainingPx=%.3f outputPx=%.3f\n",
            path, inputs, skippedInputs, resets, reversals,
