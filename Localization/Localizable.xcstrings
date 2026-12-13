@@ -12378,7 +12378,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Report blending at the very lowest movement speed. The displayed multiplier controls animation time."
+            "value" : "Glide between slow ring reports. The displayed percentage is the speed kept until the next report: higher glides more smoothly and coasts a little longer after you stop."
           }
         }
       }

@@ -167,7 +167,11 @@ class ScrollTabController: NSViewController, NSTextFieldDelegate {
                 ? String(format: "%.1fk px/s", pixelsPerSecond / 1000.0)
                 : String(format: "%.0f px/s", pixelsPerSecond)
         }
-        if keyPath == "Scroll.tuning.smoothness" || keyPath == "Scroll.tuning.slowSmoothness" {
+        if keyPath == "Scroll.tuning.slowSmoothness" {
+            /// Mirrors the Helper's ring-live mapping: velocity kept until the next slow report.
+            return String(format: "%.0f%%", (0.25 + 0.5 * min(max(value, 0.0), 1.0)) * 100.0)
+        }
+        if keyPath == "Scroll.tuning.smoothness" {
             /// This is a duration multiplier, not a percentage of an abstract quality. Showing the value used by
             /// the engine makes the trade-off explicit: larger means reports are blended over more time.
             return String(format: "%.2f×", 0.4 + value * 1.2)

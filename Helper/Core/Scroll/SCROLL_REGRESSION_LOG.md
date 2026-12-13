@@ -3666,3 +3666,9 @@ before and the "slow start" class of 2026-09-04..09-06 must be re-checked by fee
 `r = 0.6` about 1.5 report distances remain at the last report (replay median 22.5 px vertical / 55 px horizontal,
 max 84.5 / 72.9 px, versus 20.2 / 38.1 and 73.9 / 63.9 before). Steady medium speed (about 17 reports/s) peaks
 lower (1,420 versus 1,624 px/s in a synthetic run) because the same area is spread over a longer tau.
+
+Follow-up (plan STEP-04): `ringMotionConfigSnapshot` maps the Slow Smoothness slider onto the retention,
+`r = 0.25 + 0.5 x clamp(slowSmoothness, 0, 1)`: 0 is roughly the old pulse, the 0.90 default gives 0.70, and the
+owner's saved 0.919 gives 0.71 (replay retention about p50 0.65-0.66, p10 0.53-0.54 on both fixtures at 0.70, with a
+coast of about 2.4 report distances instead of 1.5). The slider readout shows that percentage and its hint describes
+slow glide. Config reload already resets the session. The default is to be chosen with the owner in STEP-05.
