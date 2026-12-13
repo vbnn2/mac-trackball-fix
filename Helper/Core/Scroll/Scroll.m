@@ -27,7 +27,6 @@
 #import "Actions.h"
 #import "EventUtility.h"
 #import "MathObjc.h"
-#import "ScrollCadencePolicy.h"
 #import "ScrollOutputPolicy.h"
 #import "ScrollSyntheticEvent.h"
 #import "RingHIDSource.h"
@@ -79,46 +78,6 @@ static ScrollConfig *_scrollConfig;
 static MFScrollAnimationCurveParameters *_animationParams;
 static ScrollAnalysisResult _lastScrollAnalysisResult;
 static CFTimeInterval _lastScrollAnalysisResultTimeStamp;
-/// Physical wheel gaps normally use the preceding event. Before the first event, helper uptime is the only measured
-/// lower bound; recording it lets a real >20s first-use idle arm wake shaping without treating an unknown sentinel
-/// as infinite idle.
-static CFTimeInterval _scrollInputObservationStartTime;
-static CFTimeInterval _previousPhysicalScrollInputTime;
-
-/// Slow trackball motion can place more than the normal 500ms gesture timeout between reports. Keep cadence memory
-/// separate from ScrollAnalyzer's gesture grouping so those reports can still form one visually continuous motion.
-/// Explicit state resets (click, app change, config/modifier change) clear this memory.
-static CFTimeInterval _stableSlowCadenceEstimate;
-static double _stablePreviousModeledOutputSpeed;
-/// Point magnitude is not used for distance or velocity, but a rising amplified
-/// value can prove that a low-line-unit opening is still physically accelerating
-/// when a longer packet gap makes the line-derived speed model temporarily fall.
-static int64_t _stablePreviousPointDelta;
-/// Sparse cadence may bootstrap only from an immediately preceding accepted report that
-/// was itself genuine low-unit, low-speed motion. Modeled speed alone is insufficient:
-/// a decelerated multi-unit report can be slow numerically while still ending a fast spin.
-static BOOL _stablePreviousReportCanSeedSlowCadence;
-/// The capture can begin with a short one-unit hardware ramp after at least 20 seconds without wheel input. Preserve
-/// the opening report's time and preceding idle gap so later reports in that same sub-second ramp retain the
-/// ordinary opening-duration cap. After that measured interval, fade the cap continuously instead of jumping
-/// straight to maximum Slow Smoothness.
-static CFTimeInterval _stableIdleWakeOpeningTime;
-static CFTimeInterval _stableIdleWakeOpeningGap;
-
-/// A fast free-spin can be followed by one mechanical one-unit report after the intended motion has ended. Keep
-/// this guard outside ScrollAnalyzer so an unconfirmed rebound cannot change cadence or direction history.
-static BOOL _stableSettlingTailGuardArmed;
-static MFDirection _stableSettlingTailDirection;
-static CFTimeInterval _stableSettlingTailLastFastInputTime;
-/// These belong to the scroll session rather than a single acceleration branch. Keeping them with the rest of the
-/// resettable state prevents a config/modifier/target reset from leaving the next gesture classified as an old tail.
-static BOOL _stableGestureReachedFastSpeed;
-static BOOL _stableFastTailReportHandled;
-/// The first sparse report after a fast gesture is deliberately bounded because it may be mechanical settling.
-/// Remember only whether that accepted response was the immediately preceding physical report. If it finishes before
-/// a real continuation arrives, the continuation needs the bounded opening-duration cap instead of inheriting a
-/// long slow response from motion that is no longer visible.
-static BOOL _stableFastTailContinuationPending;
 
 /// Zoom is one physical-input-owned magnification gesture, rather than one gesture per
 /// animator curve. Keep its phase transitions serialized because physical input/reset runs
@@ -128,19 +87,6 @@ static BOOL _zoomGestureActive;
 static uint64_t _zoomGestureGeneration;
 static BOOL _zoomGestureNeedsKeyboardReleaseTracking;
 static BOOL _zoomGestureNeedsChromiumOpeningImpulse;
-
-//static BOOL _isSuspended = NO; TODO: Remove suspension stuff (already commented out)
-
-/// Aggregate the events that actually reach applications. The animator can be display-synchronized while integer
-/// pixel quantization still skips output frames, so input/curve telemetry alone cannot prove visible cadence.
-/// TouchAnimator invokes this callback on its display-link queue.
-static CFTimeInterval _legacyOutputWindowStart;
-static CFTimeInterval _legacyLastOutputTime;
-static NSUInteger _legacyOutputEventCount;
-static NSUInteger _legacyOutputIntervalCount;
-static CFTimeInterval _legacyOutputIntervalSum;
-static CFTimeInterval _legacyOutputMaxGap;
-static int64_t _legacyOutputPixelSum;
 
 static MFRingMotionConfig ringMotionConfigSnapshot(ScrollConfig *config) {
     return MFRingMotionConfigFromUI((MFRingMotionUIParameters) {
@@ -159,55 +105,6 @@ static MFRingMotionConfig ringMotionConfigSnapshot(ScrollConfig *config) {
         .cadenceMemorySeconds = config.stableSlowCadenceMemoryMaxInterval,
         .maximumSpeedSetting = config.u_maxSpeed,
     });
-}
-
-static void legacyRecordOutput(int64_t px, MFDirection direction) {
-    if (px <= 0) return;
-
-    CFTimeInterval now = CACurrentMediaTime();
-    CFTimeInterval gap = _legacyLastOutputTime > 0 ? now - _legacyLastOutputTime : 0;
-
-    if (_legacyOutputWindowStart == 0 || gap > 0.5) {
-        _legacyOutputWindowStart = now;
-        _legacyOutputEventCount = 0;
-        _legacyOutputIntervalCount = 0;
-        _legacyOutputIntervalSum = 0;
-        _legacyOutputMaxGap = 0;
-        _legacyOutputPixelSum = 0;
-        gap = 0;
-    }
-
-    if (gap > 0) {
-        _legacyOutputIntervalCount += 1;
-        _legacyOutputIntervalSum += gap;
-        _legacyOutputMaxGap = MAX(_legacyOutputMaxGap, gap);
-    }
-
-    _legacyLastOutputTime = now;
-    _legacyOutputEventCount += 1;
-    _legacyOutputPixelSum += px;
-
-    CFTimeInterval windowDuration = now - _legacyOutputWindowStart;
-    if (windowDuration >= 0.25) {
-        double eventHz = _legacyOutputIntervalSum > 0
-            ? (double)_legacyOutputIntervalCount / _legacyOutputIntervalSum
-            : 0;
-        double outputSpeed = (double)_legacyOutputPixelSum / windowDuration;
-        DDLogInfo("MFSCROLL_OUTPUT: eventHz=%.1f maxGapMs=%.2f outputV=%.1f events=%lu outputPx=%lld direction=%ld",
-                   eventHz,
-                   _legacyOutputMaxGap * 1000.0,
-                   outputSpeed,
-                   (unsigned long)_legacyOutputEventCount,
-                   _legacyOutputPixelSum,
-                   (long)direction);
-
-        _legacyOutputWindowStart = now;
-        _legacyOutputEventCount = 0;
-        _legacyOutputIntervalCount = 0;
-        _legacyOutputIntervalSum = 0;
-        _legacyOutputMaxGap = 0;
-        _legacyOutputPixelSum = 0;
-    }
 }
 
 static BOOL currentZoomTargetNeedsOpeningImpulse(void) {
@@ -443,61 +340,6 @@ static BOOL ringLiveTryHandle_Unsafe(MFRingCGObservation observation,
     return YES;
 }
 
-/// Give an ambiguous one-unit settling report a visible but tightly bounded response. This deliberately bypasses
-/// ScrollAnalyzer so a possible mechanical rebound cannot change cadence/direction history. The normal TouchAnimator
-/// queue still makes a following real report cancel or retarget this motion immediately.
-static void startSettlingTailMicroGlide(int64_t distance,
-                                       MFDirection direction,
-                                       CFTimeInterval inputTime,
-                                       double inputQueueDelayMs,
-                                       ScrollConfig *config,
-                                       MFScrollModificationResult modifications) {
-    ScrollConfig *configForBlock = config;
-    MFScrollModificationResult modificationsForBlock = modifications;
-
-    [_animator startWithParams:^NSDictionary<NSString *,id> * _Nonnull(Vector valueLeft,
-                                                                        BOOL isRunning,
-                                                                        Curve *animationCurve,
-                                                                        Vector currentSpeed) {
-        (void)valueLeft;
-        (void)isRunning;
-        (void)animationCurve;
-        (void)currentSpeed;
-
-        /// This is a standalone bounded response, never retained distance from the old gesture.
-        [_animator resetSubPixelator_Unsafe];
-        Bezier *curve = [[Bezier alloc] initWithControlPoints:@[
-            @[@0, @0],
-            @[@0.20, @0.50],
-            @[@0.55, @0.90],
-            @[@1, @1],
-        ] defaultEpsilon:0.01];
-        return @{
-            @"duration": @(configForBlock.stableSettlingTailResponsiveDuration),
-            @"vector": nsValueFromVector(vectorFromDeltaAndDirection(distance, direction)),
-            @"curve": curve,
-        };
-    } integerCallback:^(Vector distanceDeltaVec,
-                        MFAnimationCallbackPhase animationPhase,
-                        MFMomentumHint momentumHint) {
-        int64_t distanceDelta = (int64_t)magnitudeOfVector(distanceDeltaVec);
-        if (animationPhase == kMFAnimationCallbackPhaseStart) {
-            DDLogInfo("MFSCROLL_LATENCY: inputToFirstOutputMs=%.2f inputQueueMs=%.2f path=settling-micro-glide",
-                       MAX(0.0, (CACurrentMediaTime() - inputTime) * 1000.0),
-                       inputQueueDelayMs);
-        }
-        legacyRecordOutput(distanceDelta, direction);
-        sendScroll(distanceDelta,
-                   direction,
-                   YES,
-                   animationPhase,
-                   momentumHint,
-                   configForBlock,
-                   modificationsForBlock,
-                   0);
-    }];
-}
-
 #pragma mark - Public functions
 
 + (void)load_Manual {
@@ -507,8 +349,6 @@ static void startSettlingTailMicroGlide(int64_t distance,
     dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, -1);
     _scrollQueue = dispatch_queue_create("com.nuebling.mac-mouse-fix.helper.scroll", attr);
     DDLogInfo("MFSCROLL_RING_ENGINE: engineVersion=2 action=start engine=ring-live fallback=touch-animator horizontalPan=1 independentAxes=1");
-    _scrollInputObservationStartTime = CACurrentMediaTime();
-    _previousPhysicalScrollInputTime = 0;
 
     /// Phase 1 of the TB800 ring rewrite is observation-only. Its independent
     /// manager is explicitly non-seizing and cannot change live scroll output.
@@ -577,18 +417,6 @@ void resetState_Unsafe(void) {
     /// is disabled before another wheel report can arrive.
     [Scroll appSwitcherModificationHasBeenDeactivated];
     [ScrollAnalyzer resetState];
-    _stableSlowCadenceEstimate = 0;
-    _stablePreviousModeledOutputSpeed = 0;
-    _stablePreviousPointDelta = 0;
-    _stablePreviousReportCanSeedSlowCadence = NO;
-    _stableIdleWakeOpeningTime = 0;
-    _stableIdleWakeOpeningGap = 0;
-    _stableSettlingTailGuardArmed = NO;
-    _stableSettlingTailDirection = kMFDirectionNone;
-    _stableSettlingTailLastFastInputTime = 0;
-    _stableGestureReachedFastSpeed = NO;
-    _stableFastTailReportHandled = NO;
-    _stableFastTailContinuationPending = NO;
 }
 
 + (void)modifierStateDidChange:(MFScrollModificationResult)modifications {
@@ -915,15 +743,7 @@ static void heavyProcessing(CGEventRef event,
     /// Declare stuff for later
     static DriverUnsuspender unsuspendDrivers = ^{}; /// This is old stuff that should be removed I think [Jun 2 2025]
     double inputQueueDelayMs = MAX(0.0, (CACurrentMediaTime() - tickTS) * 1000.0);
-    double physicalInputGap = DBL_MAX;
-    if (_previousPhysicalScrollInputTime > 0) {
-        physicalInputGap = tickTS - _previousPhysicalScrollInputTime;
-    } else if (_scrollInputObservationStartTime > 0
-               && tickTS >= _scrollInputObservationStartTime) {
-        physicalInputGap = tickTS - _scrollInputObservationStartTime;
-    }
-    _previousPhysicalScrollInputTime = tickTS;
-    
+
     /// Get axis
     
     MFAxis inputAxis = [ScrollUtility axisForVerticalDelta:scrollDeltaAxis1 horizontalDelta:scrollDeltaAxis2];
@@ -1115,23 +935,6 @@ static void heavyProcessing(CGEventRef event,
         
     } /// End `if (firstConsecutive) {`
 
-    /// Long wheel idle can be followed by a short hardware ramp of one-unit reports. Arm from the physical gap,
-    /// after target/modifier resets have run, so the same opening report establishes the bounded response. No timer
-    /// drives this state: later physical reports consult their own timestamp and substantial input exits immediately.
-    if (physicalInputGap != DBL_MAX
-        && physicalInputGap >= _scrollConfig.stableIdleWakeMinimumIdle) {
-        _stableIdleWakeOpeningTime = tickTS;
-        _stableIdleWakeOpeningGap = physicalInputGap;
-    }
-
-    /// Consume this one-report marker before processing the new input. A requested-running animator means the
-    /// bounded tail is still visibly continuous, so ordinary measured slow smoothing remains appropriate. A stopped
-    /// animator means that response expired; the small continuation below may retain its measured cadence, but its
-    /// directly-driven phase must restart with the same bounded duration used by an opening report.
-    BOOL stableFastTailResponseExpiredBeforeContinuation =
-        _stableFastTailContinuationPending && !_animator.isRunning;
-    _stableFastTailContinuationPending = NO;
-    
     ///
     /// Get effective direction
     ///  -> With user settings etc. applied
@@ -1150,120 +953,9 @@ static void heavyProcessing(CGEventRef event,
         return;
     }
 
-    /// Intercept the narrow mechanical-rebound signature before ScrollAnalyzer sees it. A blanket late-report drop
-    /// previously made real scroll starts sticky, so this guard is armed only by a fast gesture and only matches a
-    /// one-unit/one-point report. It never releases an isolated report later: that would merely move the burst.
-    ///
-    /// An ambiguous same-direction report while a glide is live must still enter the ordinary retarget path. Leaving
-    /// that glide untouched silently discarded the physical report, which makes a deliberate resumed scroll feel
-    /// stuck once the old tail expires. The existing one-shot tail blend below limits that first response while
-    /// retaining current velocity. With no live motion, a bounded micro-glide makes an intentional isolated report
-    /// visible without amplifying mechanical settling into a full accelerated tick. An ambiguous reversal cancels
-    /// the old direction and starts the same bounded response immediately. The guard then disarms, so a genuine
-    /// continuation never waits for confirmation.
-    int64_t settlingUnits = MAX(1, llabs(lineDelta));
-    int64_t settlingPointDelta = llabs(scrollDelta);
-    CFTimeInterval timeSinceFastInput = _stableSettlingTailLastFastInputTime > 0
-        ? tickTS - _stableSettlingTailLastFastInputTime
-        : DBL_MAX;
-    double rawSettlingVelocity = physicalInputGap > 0 && physicalInputGap != DBL_MAX
-        ? (double)settlingUnits / physicalInputGap
-        : DBL_MAX;
-    BOOL isSettlingTailCandidate = _scrollConfig.animationCurve == kMFScrollAnimationCurveNameLowInertia
-        && _stableSettlingTailGuardArmed
-        && timeSinceFastInput >= 0
-        && timeSinceFastInput <= _scrollConfig.stableSettlingTailWindowMax
-        && physicalInputGap >= _scrollConfig.stableFastTailInputGapMin
-        && settlingUnits == 1
-        && settlingPointDelta <= _scrollConfig.stableSettlingTailPointDeltaMax
-        && rawSettlingVelocity <= _scrollConfig.stableFastTailRawVelocityMax;
-
-    BOOL stableSettlingTailSameDirectionCandidate = NO;
-    if (isSettlingTailCandidate) {
-        BOOL sameDirection = scrollDirection == _stableSettlingTailDirection;
-        double currentAnimationSpeed = magnitudeOfVector(_animator.getLastAnimationSpeed);
-        BOOL animationWasRunning = _animator.isRunning;
-        double activeMotionUnit = CLIP(
-            currentAnimationSpeed / _scrollConfig.stableFastTailContinuitySpeed,
-            0.0,
-            1.0);
-        int64_t microGlidePixels = (int64_t)llround(
-            _scrollConfig.stableSettlingTailResponsiveDistanceMax
-            + activeMotionUnit
-            * (_scrollConfig.stableSettlingTailResponsiveDistanceMin
-               - _scrollConfig.stableSettlingTailResponsiveDistanceMax));
-        if (sameDirection) {
-            if (animationWasRunning) {
-                /// Do not consume a real same-direction report merely because it shares the narrow rebound shape.
-                /// It will receive the below one-shot tail blend, then TouchAnimator will retarget with its
-                /// preserved live velocity on this same report.
-                stableSettlingTailSameDirectionCandidate = YES;
-                DDLogInfo("MFSCROLL_TAIL: action=retarget-same gapMs=%.1f sinceFastMs=%.1f currentV=%.1f animatorRunning=1 guard=disarm",
-                           physicalInputGap * 1000.0,
-                           timeSinceFastInput * 1000.0,
-                           currentAnimationSpeed);
-            } else {
-                /// This report already received the one allowed bounded tail response. Without recording that fact
-                /// here, the early return below leaves ScrollAnalyzer's old gesture active and the next report can
-                /// be bounded a second time by the ordinary fast-tail path.
-                _stableFastTailReportHandled = YES;
-                _stableFastTailContinuationPending = YES;
-                startSettlingTailMicroGlide(microGlidePixels,
-                                            scrollDirection,
-                                            tickTS,
-                                            inputQueueDelayMs,
-                                            _scrollConfig,
-                                            _modifications);
-                DDLogInfo("MFSCROLL_TAIL: action=micro-same gapMs=%.1f sinceFastMs=%.1f currentV=%.1f animatorRunning=0 microPx=%lld durationMs=%.1f continuation=armed guard=disarm",
-                           physicalInputGap * 1000.0,
-                           timeSinceFastInput * 1000.0,
-                           currentAnimationSpeed,
-                           microGlidePixels,
-                           _scrollConfig.stableSettlingTailResponsiveDuration * 1000.0);
-            }
-        } else {
-            [_animator cancel];
-            startSettlingTailMicroGlide(microGlidePixels,
-                                        scrollDirection,
-                                        tickTS,
-                                        inputQueueDelayMs,
-                                        _scrollConfig,
-                                        _modifications);
-            DDLogInfo("MFSCROLL_TAIL: action=micro-reversal gapMs=%.1f sinceFastMs=%.1f currentV=%.1f oldDirection=%ld candidateDirection=%ld microPx=%lld durationMs=%.1f guard=disarm",
-                       physicalInputGap * 1000.0,
-                       timeSinceFastInput * 1000.0,
-                       currentAnimationSpeed,
-                       (long)_stableSettlingTailDirection,
-                       (long)scrollDirection,
-                       microGlidePixels,
-                       _scrollConfig.stableSettlingTailResponsiveDuration * 1000.0);
-        }
-
-        _stableSettlingTailGuardArmed = NO;
-        _stableSettlingTailDirection = kMFDirectionNone;
-        _stableSettlingTailLastFastInputTime = 0;
-        if (!stableSettlingTailSameDirectionCandidate) {
-            _stablePreviousReportCanSeedSlowCadence = NO;
-            _stablePreviousPointDelta = 0;
-            CFRelease(event);
-            return;
-        }
-    }
-
-    if ((_stableSettlingTailGuardArmed && scrollDirection != _stableSettlingTailDirection)
-        || timeSinceFastInput > _scrollConfig.stableSettlingTailWindowMax) {
-        _stableSettlingTailGuardArmed = NO;
-        _stableSettlingTailDirection = kMFDirectionNone;
-        _stableSettlingTailLastFastInputTime = 0;
-    }
-    
     /// Run full scrollAnalysis
     ScrollAnalysisResult scrollAnalysisResult = [ScrollAnalyzer updateWithTickOccuringAt:tickTS direction:scrollDirection units:llabs(lineDelta) config:_scrollConfig];
 
-    /// Any ambiguous one-unit settling report has already been handled above. Reports reaching the analyzer are
-    /// confirmed, substantial, outside the settling window, or were not preceded by a fast gesture.
-
-    
     /// Store scrollAnalysisResult
     ///     So that command tab output code can access it. Not sure if good solution
     _lastScrollAnalysisResult = scrollAnalysisResult;
@@ -1311,44 +1003,8 @@ static void heavyProcessing(CGEventRef event,
     ///     -> Edit: Their whole shtick is to make the outputSpeed(inputSpeed) curve smooth. This is relatively hard and I don't think this would be noticable for scrolling. Instead we simply define a sens(inputSpeed) curve using a Bezier curve.
     
     int64_t pxToScrollForThisTick;
-    double pxForThisTickBeforeRateLimit = 0;
-    double stableRateLimitPx = 0;
     double stableOutputSpeedRatio = 0;
-    BOOL stableRateLimited = NO;
-    BOOL stableAdaptiveControlEnabled = NO;
     BOOL stableBoundsEnabled = NO;
-    BOOL stableHasMeasuredTickInterval = NO;
-    BOOL stableSlowCadenceContinuationForTick = NO;
-    CFTimeInterval stableSlowCadenceForTick = 0;
-    CFTimeInterval stableSlowCadenceEstimateBeforeTick = 0;
-    CFTimeInterval stableSlowCadenceDurationReferenceForTick = 0;
-    double stableSlowCadenceMemoryBlendForTick = 0.0;
-    double stableSlowCadenceContinuationBlendForTick = 0.0;
-    double stableSlowCadenceReversalBlendForTick = 1.0;
-    BOOL stableRestartAfterExpiredFastTailForTick = NO;
-    BOOL stableSharpDecelerationTailForTick = NO;
-    BOOL stableStoppedSlowOpeningForTick = NO;
-    BOOL stableIdleWakeBaselineForTick = NO;
-    double stableIdleWakeOpeningCapBlendForTick = 0.0;
-    double stableIdleWakeOpeningGapForTick = 0.0;
-    double stableIdleWakeElapsedForTick = DBL_MAX;
-    double stableModeledOutputSpeedForTick = 0.0;
-    double stablePreviousModeledOutputSpeedForTick = 0.0;
-    int64_t stablePreviousPointDeltaForTick = _stablePreviousPointDelta;
-    double stableSlowCadenceSpeedMaxForTick = 0.0;
-    double stableAnimationCadenceIntervalForTick = DBL_MAX;
-    /// A new gesture's first report has no cadence measurement. Do not classify that unknown report as "very slow"
-    /// and apply the maximum adaptive duration: doing so delays every scroll start by hundreds of milliseconds.
-    /// As soon as the second report supplies a real interval, use the speed-derived blend directly. Counting reports
-    /// here made careful scrolling stay on normal Smoothness for three reports and then jump abruptly to Slow
-    /// Smoothness. Acceleration is already filtered in continuous time by ScrollAnalyzer, so a second history gate
-    /// only adds latency and makes the response depend on report count.
-    /// A fast gesture's first sparse tail report must also remain brief, but intentional continued slow movement
-    /// must regain adaptive smoothing. Track whether one tail report has already been handled; a second slow report
-    /// is evidence of continuation and returns to the normal speed-derived curve.
-    double stableAdaptiveSlowSmoothingBlendForTick = 0.0;
-    BOOL stableFastTailReport = NO;
-    double stableFastTailContinuity = 1.0;
     
     if (_scrollConfig.useAppleAcceleration) {
         
@@ -1358,7 +1014,7 @@ static void heavyProcessing(CGEventRef event,
         
         /// Get tickInterval
         double timeBetweenTicks = scrollAnalysisResult.timeBetweenTicks;
-        stableHasMeasuredTickInterval = timeBetweenTicks != DBL_MAX;
+        BOOL stableHasMeasuredTickInterval = timeBetweenTicks != DBL_MAX;
         
         /// Validate tickInterval
         assert(timeBetweenTicks == DBL_MAX
@@ -1428,30 +1084,7 @@ static void heavyProcessing(CGEventRef event,
         /// The old limit was pixels/report. Its effective speed therefore changed with hardware cadence and let the
         /// TB800 enqueue 17k–24k px/s during a hard spin. Limit distance by the real time represented by this report
         /// instead. The first report has no interval, so retain the old bounded-start behavior for that one report.
-        pxForThisTickBeforeRateLimit = pxForThisTickDouble;
-        stableAdaptiveControlEnabled =
-            _scrollConfig.animationCurve == kMFScrollAnimationCurveNameLowInertia;
         stableBoundsEnabled = !_scrollConfig.useAppleAcceleration;
-
-        stableIdleWakeBaselineForTick = MFScrollShouldBoundIdleWakeBaseline(
-            stableAdaptiveControlEnabled,
-            firstConsecutive,
-            physicalInputGap,
-            _scrollConfig.stableIdleWakeMinimumIdle,
-            unitsForThisTick,
-            llabs(scrollDelta));
-        if (stableIdleWakeBaselineForTick) {
-            double fullIdleWakeBaselineDistance = pxForThisTickDouble;
-            pxForThisTickDouble = MFScrollIdleWakeBaselineDistanceCap(
-                pxForThisTickDouble,
-                _scrollConfig.stableIdleWakeBaselineDistanceMax);
-            DDLogInfo("MFSCROLL_ADAPTIVE: cadence=unknown idleGapMs=%.1f units=%lld pointPx=%lld fullPx=%.1f outputPx=%.1f action=bound-idle-wake-baseline",
-                      physicalInputGap * 1000.0,
-                      unitsForThisTick,
-                      llabs(scrollDelta),
-                      fullIdleWakeBaselineDistance,
-                      pxForThisTickDouble);
-        }
 
         double modeledOutputSpeed = MFScrollModeledOutputSpeed(
             scrollSpeed,
@@ -1460,307 +1093,12 @@ static void heavyProcessing(CGEventRef event,
             _scrollConfig.gamma,
             _scrollConfig.velocityModelDistanceMultiplier) * fastScrollFactor;
         stableOutputSpeedRatio = modeledOutputSpeed / _scrollConfig.stableMaximumOutputSpeed;
-        stableAnimationCadenceIntervalForTick = scrollAnalysisResult.timeBetweenTicks;
-
-        /// ScrollAnalyzer's three-sample interval average smooths steady movement and deceleration, but after a
-        /// sparse report it can remain hundreds of milliseconds behind a real acceleration. The velocity filter has
-        /// already recognized that acceleration on this report, so let a materially shorter raw interval drive only
-        /// the directly-driven animation duration. Distance, analyzer history, adaptive smoothing, and deceleration
-        /// remain unchanged.
-        if (stableAdaptiveControlEnabled && stableHasMeasuredTickInterval) {
-            double rawCadenceInterval = MAX(
-                scrollAnalysisResult.DEBUG_timeBetweenTicksRaw,
-                _scrollConfig.consecutiveScrollTickIntervalMin);
-            BOOL cadenceAcceleratedMaterially =
-                rawCadenceInterval
-                    <= scrollAnalysisResult.timeBetweenTicks
-                        * _scrollConfig.stableAccelerationCadenceRawIntervalRatioMax;
-            BOOL modeledSpeedAccelerated =
-                _stablePreviousModeledOutputSpeed > 0
-                && modeledOutputSpeed > _stablePreviousModeledOutputSpeed;
-            if (cadenceAcceleratedMaterially && modeledSpeedAccelerated) {
-                stableAnimationCadenceIntervalForTick = rawCadenceInterval;
-                DDLogInfo("MFSCROLL_ADAPTIVE: cadence=measured rawMs=%.1f smoothedMs=%.1f modeledV=%.1f previousModeledV=%.1f action=use-raw-acceleration-cadence",
-                           rawCadenceInterval * 1000.0,
-                           scrollAnalysisResult.timeBetweenTicks * 1000.0,
-                           modeledOutputSpeed,
-                           _stablePreviousModeledOutputSpeed);
-            }
-        }
-
-        /// A timeout only says that the animator/analyzer should start a new gesture. It does not prove that sparse
-        /// trackball movement stopped. Cadence is a scalar timing signal, so preserve it through a small slow
-        /// reversal while the direction-change path below cancels the old-direction animator immediately. A
-        /// reversal near the 500ms gesture boundary is instead a fresh input: fade stale cadence out continuously
-        /// so it cannot make the opening report feel stuck. Reject a late tail after fast motion and any larger
-        /// accelerating report.
-        double adaptiveSpeedEnd = _scrollConfig.stableMaximumOutputSpeed
-            * _scrollConfig.u_adaptiveSmoothnessEndSpeedRatio;
-        double slowCadenceSpeedMax = MIN(adaptiveSpeedEnd, _scrollConfig.stableFastGestureSpeed);
-        stableModeledOutputSpeedForTick = modeledOutputSpeed;
-        stablePreviousModeledOutputSpeedForTick = _stablePreviousModeledOutputSpeed;
-        stableSlowCadenceSpeedMaxForTick = slowCadenceSpeedMax;
-        stableSharpDecelerationTailForTick = MFScrollIsSharpDecelerationTailReport(
-            stableAdaptiveControlEnabled,
-            stableHasMeasuredTickInterval,
-            scrollAnalysisResult.scrollDirectionDidChange,
-            unitsForThisTick,
-            scrollDelta,
-            stablePreviousPointDeltaForTick,
-            modeledOutputSpeed,
-            _stablePreviousModeledOutputSpeed,
-            slowCadenceSpeedMax,
-            _scrollConfig.stableSharpDecelerationCurrentSpeedRatioMax);
-        if (stableSharpDecelerationTailForTick) {
-            DDLogInfo("MFSCROLL_ADAPTIVE: cadence=measured units=%lld pointPx=%lld previousPointPx=%lld modeledV=%.1f previousModeledV=%.1f speedRatio=%.3f animatorRunning=%d action=classify-sharp-deceleration-tail",
-                      unitsForThisTick,
-                      scrollDelta,
-                      stablePreviousPointDeltaForTick,
-                      modeledOutputSpeed,
-                      _stablePreviousModeledOutputSpeed,
-                      modeledOutputSpeed / _stablePreviousModeledOutputSpeed,
-                      _animator.isRunning);
-        }
-        if (_stableIdleWakeOpeningTime > 0) {
-            stableIdleWakeOpeningGapForTick = _stableIdleWakeOpeningGap;
-            stableIdleWakeElapsedForTick = MAX(0.0, tickTS - _stableIdleWakeOpeningTime);
-            stableIdleWakeOpeningCapBlendForTick = MFScrollIdleWakeOpeningCapBlend(
-                stableAdaptiveControlEnabled,
-                firstConsecutive,
-                stableIdleWakeOpeningGapForTick,
-                stableIdleWakeElapsedForTick,
-                _scrollConfig.stableIdleWakeMinimumIdle,
-                _scrollConfig.stableIdleWakeResponseHoldDuration,
-                _scrollConfig.stableIdleWakeResponseFadeDuration,
-                unitsForThisTick,
-                modeledOutputSpeed,
-                slowCadenceSpeedMax);
-
-            /// A larger/faster report proves the wake ramp is over on that same report. Time expiry is likewise
-            /// observed only when another physical report arrives; there is no scheduled gate or delayed input.
-            if (stableIdleWakeElapsedForTick
-                    >= _scrollConfig.stableIdleWakeResponseHoldDuration
-                        + _scrollConfig.stableIdleWakeResponseFadeDuration
-                || unitsForThisTick > 2
-                || modeledOutputSpeed >= slowCadenceSpeedMax) {
-                _stableIdleWakeOpeningTime = 0;
-                _stableIdleWakeOpeningGap = 0;
-            }
-        }
-        stableRestartAfterExpiredFastTailForTick =
-            stableFastTailResponseExpiredBeforeContinuation
-            && !firstConsecutive
-            && !scrollAnalysisResult.scrollDirectionDidChange
-            && unitsForThisTick <= 2
-            && modeledOutputSpeed < slowCadenceSpeedMax;
-        stableSlowCadenceContinuationForTick = MFScrollShouldContinueSlowCadence(
-            stableAdaptiveControlEnabled,
-            firstConsecutive,
-            _stablePreviousReportCanSeedSlowCadence,
-            unitsForThisTick,
-            scrollAnalysisResult.scrollDirectionDidChange,
-            physicalInputGap,
-            _scrollConfig.consecutiveScrollTickIntervalMax,
-            _scrollConfig.stableSlowCadenceMemoryMaxInterval);
-
-        if (stableSlowCadenceContinuationForTick) {
-            /// Preserve cadence only in proportion to how recent the preceding report was. A one-unit input after
-            /// the full 1.5s memory horizon is visually a new start even though the prior report lets us recognize
-            /// a possible sparse continuation. Letting that stale cadence fully control duration made the opening
-            /// 20px take almost half a second. Same-direction sparse input remains fully blended at the 500ms
-            /// gesture boundary and eases to zero at the memory limit. A reversal gets a second continuous taper:
-            /// it is full through the measured close-reversal interval, then reaches zero at the gesture boundary.
-            /// Neither taper delays, confirms, or discards the physical report.
-            double memoryTaperRange = MAX(
-                _scrollConfig.stableSlowCadenceMemoryMaxInterval
-                    - _scrollConfig.consecutiveScrollTickIntervalMax,
-                DBL_EPSILON);
-            stableSlowCadenceMemoryBlendForTick = CLIP(
-                (_scrollConfig.stableSlowCadenceMemoryMaxInterval - physicalInputGap)
-                    / memoryTaperRange,
-                0.0,
-                1.0);
-            stableSlowCadenceContinuationBlendForTick = stableSlowCadenceMemoryBlendForTick;
-            if (scrollAnalysisResult.scrollDirectionDidChange) {
-                double reversalTaperRange = MAX(
-                    _scrollConfig.consecutiveScrollTickIntervalMax
-                        - _scrollConfig.stableSlowCadenceReversalFullBlendMaxInterval,
-                    DBL_EPSILON);
-                stableSlowCadenceReversalBlendForTick = CLIP(
-                    (_scrollConfig.consecutiveScrollTickIntervalMax - physicalInputGap)
-                        / reversalTaperRange,
-                    0.0,
-                    1.0);
-                stableSlowCadenceContinuationBlendForTick = MIN(
-                    stableSlowCadenceContinuationBlendForTick,
-                    stableSlowCadenceReversalBlendForTick);
-            }
-            stableSlowCadenceEstimateBeforeTick = _stableSlowCadenceEstimate;
-            if (_stableSlowCadenceEstimate <= 0) {
-                _stableSlowCadenceEstimate = physicalInputGap;
-            } else {
-                _stableSlowCadenceEstimate += _scrollConfig.stableSlowCadenceEstimateAlpha
-                    * (physicalInputGap - _stableSlowCadenceEstimate);
-            }
-            if (scrollAnalysisResult.scrollDirectionDidChange) {
-                /// Direction changes are a new motion decision. A close reversal should use its actual cross-
-                /// direction gap, not a longer same-direction estimate retained from the preceding sparse stream.
-                _stableSlowCadenceEstimate = MIN(_stableSlowCadenceEstimate, physicalInputGap);
-            }
-            stableSlowCadenceForTick = _stableSlowCadenceEstimate;
-            /// The current pause may update cadence memory for a later report, but it must not lengthen its own
-            /// animation. Use only cadence known before this report, bounded by the current/reversal-clamped estimate
-            /// and the gesture boundary. A close reversal retains its actual cross-direction gap; an unestablished
-            /// same-direction restart has no prior duration reference and therefore keeps only its measured slow-
-            /// smoothing response. Multiplying a newly growing gap estimate by a shrinking memory blend produced a
-            /// non-monotonic hump where 0.8-1.0s pauses restarted more slowly than 0.5s pauses.
-            stableSlowCadenceDurationReferenceForTick =
-                MFScrollSlowCadenceDurationReference(
-                    stableSlowCadenceEstimateBeforeTick,
-                    stableSlowCadenceForTick,
-                    physicalInputGap,
-                    scrollAnalysisResult.scrollDirectionDidChange,
-                    _scrollConfig.consecutiveScrollTickIntervalMax);
-            stableAdaptiveSlowSmoothingBlendForTick = stableSlowCadenceContinuationBlendForTick;
-            DDLogInfo("MFSCROLL_ADAPTIVE: cadence=remembered gapMs=%.1f priorEstimateMs=%.1f estimateMs=%.1f durationRefMs=%.1f memoryBlend=%.2f reversalBlend=%.2f blend=%.2f reversal=%d previousSeed=%d action=%{public}@",
-                       physicalInputGap * 1000.0,
-                       stableSlowCadenceEstimateBeforeTick * 1000.0,
-                       stableSlowCadenceForTick * 1000.0,
-                       stableSlowCadenceDurationReferenceForTick * 1000.0,
-                       stableSlowCadenceMemoryBlendForTick,
-                       stableSlowCadenceReversalBlendForTick,
-                       stableSlowCadenceContinuationBlendForTick,
-                       scrollAnalysisResult.scrollDirectionDidChange,
-                       _stablePreviousReportCanSeedSlowCadence,
-                       stableSlowCadenceReversalBlendForTick < 1.0
-                           ? @"taper-reversal-cadence"
-                           : stableSlowCadenceEstimateBeforeTick <= 0
-                               && !scrollAnalysisResult.scrollDirectionDidChange
-                           ? @"bound-unestablished-stale-cadence"
-                           : stableSlowCadenceContinuationBlendForTick < 1.0
-                           ? @"taper-stale-cadence"
-                           : @"use-slow-smoothness");
-        } else if (stableAdaptiveControlEnabled && !stableHasMeasuredTickInterval) {
-            stableAdaptiveSlowSmoothingBlendForTick = 0.0;
-            DDLogInfo("MFSCROLL_ADAPTIVE: cadence=unknown previousSeed=%d units=%lld action=use-normal-smoothness",
-                      _stablePreviousReportCanSeedSlowCadence,
-                      unitsForThisTick);
-        }
-
-        if (stableAdaptiveControlEnabled
-            && stableHasMeasuredTickInterval
-            && modeledOutputSpeed < slowCadenceSpeedMax
-            && unitsForThisTick <= 2) {
-            if (_stableSlowCadenceEstimate <= 0) {
-                _stableSlowCadenceEstimate = physicalInputGap;
-            } else {
-                _stableSlowCadenceEstimate += _scrollConfig.stableSlowCadenceEstimateAlpha
-                    * (physicalInputGap - _stableSlowCadenceEstimate);
-            }
-        } else if (unitsForThisTick > 2
-                   || modeledOutputSpeed >= slowCadenceSpeedMax
-                   || (firstConsecutive
-                       && physicalInputGap > _scrollConfig.stableSlowCadenceMemoryMaxInterval)) {
-            /// Acceleration invalidates the slow prediction on the same report. Its duration and velocity are then
-            /// derived from current input, and the animator's retarget curve begins responding immediately.
-            _stableSlowCadenceEstimate = 0;
-        }
-
-        _stablePreviousModeledOutputSpeed = modeledOutputSpeed;
-        _stablePreviousPointDelta = scrollDelta;
-
-        if (firstConsecutive) {
-            _stableGestureReachedFastSpeed = NO;
-            _stableFastTailReportHandled = NO;
-        }
-        if (modeledOutputSpeed >= _scrollConfig.stableFastGestureSpeed) {
-            _stableGestureReachedFastSpeed = YES;
-            /// Re-arm after every genuinely fast section, including fast -> slow -> fast within one gesture.
-            _stableFastTailReportHandled = NO;
-            _stableSettlingTailGuardArmed = YES;
-            _stableSettlingTailDirection = scrollDirection;
-            _stableSettlingTailLastFastInputTime = tickTS;
-        }
-
-        /// Hardware traces show the visible secondary burst as a real ~50px report arriving 150–320ms after a
-        /// fast gesture, often after retained distance has already reached zero. Dropping it is unsafe because a
-        /// deliberate resume looks the same. Reduce only the first response. A second report proves continued
-        /// movement and therefore regains the speed-adaptive smoothness curve and full distance.
-        double currentLegacyAnimationSpeed = magnitudeOfVector(_animator.getLastAnimationSpeed);
-        stableFastTailReport = stableAdaptiveControlEnabled
-            && !firstConsecutive
-            && !scrollAnalysisResult.scrollDirectionDidChange
-            && _stableGestureReachedFastSpeed
-            && !_stableFastTailReportHandled
-            && scrollAnalysisResult.DEBUG_velocityInUnitsPerSecondRaw <= _scrollConfig.stableFastTailRawVelocityMax
-            && physicalInputGap >= _scrollConfig.stableFastTailInputGapMin
-            && currentLegacyAnimationSpeed <= _scrollConfig.stableFastTailAnimatorSpeedMax;
-        if (stableFastTailReport) {
-            _stableFastTailReportHandled = YES;
-            _stableFastTailContinuationPending = YES;
-            double continuityUnit = CLIP(currentLegacyAnimationSpeed
-                / _scrollConfig.stableFastTailContinuitySpeed, 0.0, 1.0);
-            stableFastTailContinuity = continuityUnit * continuityUnit * (3.0 - 2.0 * continuityUnit);
-            double fullTailDistance = pxForThisTickDouble;
-            double distanceScale = _scrollConfig.stableFastTailDistanceScale
-                + stableFastTailContinuity * (1.0 - _scrollConfig.stableFastTailDistanceScale);
-            pxForThisTickDouble *= distanceScale;
-            DDLogInfo("MFSCROLL_TAIL: action=blend source=%{public}@ rawV=%.1f gapMs=%.1f currentV=%.1f continuity=%.2f distanceScale=%.2f fullPx=%.1f outputPx=%.1f",
-                       stableSettlingTailSameDirectionCandidate ? @"settling-same" : @"ordinary",
-                       scrollAnalysisResult.DEBUG_velocityInUnitsPerSecondRaw,
-                       physicalInputGap * 1000.0,
-                       currentLegacyAnimationSpeed,
-                       stableFastTailContinuity,
-                       distanceScale,
-                       fullTailDistance,
-                       pxForThisTickDouble);
-        }
-
-        _stablePreviousReportCanSeedSlowCadence = MFScrollReportCanSeedSlowCadence(
-            unitsForThisTick,
-            modeledOutputSpeed,
-            slowCadenceSpeedMax,
-            stableFastTailReport,
-            stableSettlingTailSameDirectionCandidate,
-            stableSharpDecelerationTailForTick)
-            && !stableIdleWakeBaselineForTick;
-
-        if (stableAdaptiveControlEnabled
-            && (stableHasMeasuredTickInterval || stableSlowCadenceContinuationForTick)) {
-            stableAdaptiveSlowSmoothingBlendForTick = stableSlowCadenceContinuationForTick
-                ? stableSlowCadenceContinuationBlendForTick
-                : 1.0;
-            if (stableFastTailReport && stableHasMeasuredTickInterval) {
-                /// Preserve the existing tail rule: one isolated settling report stays brief in proportion to how
-                /// much visible motion is still continuous. The next measured report returns to direct speed-based
-                /// adaptation without waiting for an event counter.
-                stableAdaptiveSlowSmoothingBlendForTick = stableFastTailContinuity;
-            }
-        }
-
-        /// Slow smoothing can only overlap motion that is still live. Once the animator has
-        /// stopped, a small slow report is a fresh visible opening; cap it to the adaptive
-        /// opening envelope through the single rule below. This replaces the previously
-        /// scattered per-scenario stopped caps (measured/remembered continuation, paused/
-        /// unestablished reversal, sharp and close-reversal tails), which kept letting new
-        /// report combinations through. Idle-wake, fast-tail, and expired-tail responses
-        /// have their own tighter or separate bounds and are excluded.
-        stableStoppedSlowOpeningForTick = MFScrollShouldCapStoppedSlowOpening(
-            stableAdaptiveControlEnabled,
-            _animator.isRunning,
-            stableAdaptiveSlowSmoothingBlendForTick > 0.0,
-            stableFastTailReport
-                || stableRestartAfterExpiredFastTailForTick
-                || stableIdleWakeOpeningCapBlendForTick > 0.0,
-            unitsForThisTick,
-            stableModeledOutputSpeedForTick,
-            stableSlowCadenceSpeedMaxForTick);
 
         if (stableBoundsEnabled) {
             double rateInterval = stableHasMeasuredTickInterval
                 ? MAX(scrollAnalysisResult.DEBUG_timeBetweenTicksRaw, _scrollConfig.velocityMeasurementIntervalMin)
                 : 0;
-            stableRateLimitPx = MFScrollOutputDistanceLimit(
+            double stableRateLimitPx = MFScrollOutputDistanceLimit(
                 stableHasMeasuredTickInterval,
                 rateInterval,
                 _scrollConfig.velocityMeasurementIntervalMin,
@@ -1775,7 +1113,6 @@ static void heavyProcessing(CGEventRef event,
                            modeledOutputSpeed,
                            _scrollConfig.stableMaximumOutputSpeed);
                 pxForThisTickDouble = stableRateLimitPx;
-                stableRateLimited = YES;
             }
         }
 
@@ -1897,9 +1234,7 @@ static void heavyProcessing(CGEventRef event,
             double slowToFastCarryRatio = 0.200 / 0.070;
             double stableCarryLimitPx = configCopyForBlock.stableMaximumCarryDistance
                 * (slowToFastCarryRatio + stableFastness * (1.0 - slowToFastCarryRatio));
-            double stableDroppedCarryPx = 0;
             if (stableBoundsEnabled && pxLeftToScroll > stableCarryLimitPx) {
-                stableDroppedCarryPx = pxLeftToScroll - stableCarryLimitPx;
                 pxLeftToScroll = stableCarryLimitPx;
             }
 
@@ -1912,7 +1247,6 @@ static void heavyProcessing(CGEventRef event,
             /// Get baseDuration
             
             double baseDuration;
-            double effectiveSmoothnessAmount = configCopyForBlock.u_smoothnessAmount;
             
             if (pCurve.baseMsPerStep != -1) {
                 
@@ -1938,9 +1272,7 @@ static void heavyProcessing(CGEventRef event,
                 ///     mid-curve and get a *shorter* animation (~415ms -> ~172ms) exactly when it needs a longer one.
                 ///     `animationTickStart` keeps the duration mapping where upstream tuned it.
                 double tickEnd          = configCopyForBlock.consecutiveScrollTickIntervalMin;
-                double tick             = stableAdaptiveControlEnabled
-                    ? stableAnimationCadenceIntervalForTick
-                    : scrollAnalysisResult.timeBetweenTicks;
+                double tick             = scrollAnalysisResult.timeBetweenTicks;
                 
                 /// Adjust tickStart
                 /// Explanation:
@@ -2004,151 +1336,11 @@ static void heavyProcessing(CGEventRef event,
                 DDLogDebug("Scroll.m: animation init - baseMsPerStepCurve - calculating animation baseDuration - baseTimeEnd: %.1f, baseBaseTimeStart: %.1f, tick: %.1f, tickEnd: %.1f, tickStart: %1.f, consecutiveScrollTickIntervalMax: %.1f, result: %.1f", baseTimeEnd, baseTimeStart, tick*1000, tickEnd*1000, tickStart*1000, configCopyForBlock.consecutiveScrollTickIntervalMax*1000, baseDuration*1000);
             }
 
-            /// The first report has no reliable velocity and is normally only ~20px. A short directly-driven phase
-            /// makes that small distance visible immediately instead of presenting several one-pixel frames that
-            /// feel like an input delay. Later reports retain the user's full duration tuning.
-            if (stableAdaptiveControlEnabled
-                && (firstConsecutive || stableRestartAfterExpiredFastTailForTick)) {
-                baseDuration = MIN(baseDuration, configCopyForBlock.stableInitialResponseBaseDurationMax);
-            }
-            if (stableIdleWakeBaselineForTick) {
-                baseDuration = MIN(
-                    baseDuration,
-                    configCopyForBlock.stableIdleWakeBaselineBaseDurationMax);
-            }
-
-            /// Very slow TB800 movement produces sparse change reports, so the fixed slider value can expose each
-            /// report as a separate short burst. Blend extra time in only at the bottom of the speed range. The
-            /// animation parameters above already contain the slider's fixed duration factor, so apply only the
-            /// ratio between the adaptive factor and that fixed factor here.
-            double effectiveOpeningDurationCap =
-                configCopyForBlock.stableInitialResponseBaseDurationMax;
-            if (stableAdaptiveControlEnabled) {
-                double selectedSmoothness = configCopyForBlock.u_smoothnessAmount;
-                double slowSmoothness = MAX(selectedSmoothness, configCopyForBlock.u_slowSmoothnessAmount);
-                double transitionUnit = CLIP(stableOutputSpeedRatio
-                    / configCopyForBlock.u_adaptiveSmoothnessEndSpeedRatio, 0.0, 1.0);
-                double smoothTransition = transitionUnit * transitionUnit * (3.0 - 2.0 * transitionUnit);
-                double speedAdaptiveSmoothness = slowSmoothness
-                    + smoothTransition * (selectedSmoothness - slowSmoothness);
-                effectiveSmoothnessAmount = selectedSmoothness
-                    + stableAdaptiveSlowSmoothingBlendForTick
-                    * (speedAdaptiveSmoothness - selectedSmoothness);
-
-                double selectedDurationFactor = 0.4 + selectedSmoothness * 1.2;
-                double effectiveDurationFactor = 0.4 + effectiveSmoothnessAmount * 1.2;
-                double adaptiveDurationRatio =
-                    effectiveDurationFactor / selectedDurationFactor;
-                baseDuration *= adaptiveDurationRatio;
-                effectiveOpeningDurationCap *= adaptiveDurationRatio;
-            }
-            if (stableSlowCadenceContinuationForTick) {
-                /// Aim the full hybrid response at the observed sparse cadence. TouchAnimator's biased subpixelator
-                /// still emits a pixel on the first display frame, while the remaining distance is distributed far
-                /// enough to overlap the likely next report. Fade that target out over the stale end of cadence
-                /// memory so a resumed first report cannot look stuck; a faster report still replans immediately.
-                baseDuration = MFScrollSlowCadenceBaseDuration(
-                    baseDuration,
-                    stableSlowCadenceDurationReferenceForTick,
-                    configCopyForBlock.stableSlowCadenceBaseDurationRatio,
-                    configCopyForBlock.stableSlowCadenceBaseDurationMax,
-                    stableSlowCadenceContinuationBlendForTick);
-            }
-            if (stableStoppedSlowOpeningForTick) {
-                /// There is no live motion left for slow smoothing to overlap. Preserve the
-                /// report's full distance and cadence history, but hold this visible opening
-                /// inside the adaptive opening envelope. This one rule covers measured and
-                /// remembered continuations, paused and unestablished reversals, and sharp or
-                /// close-reversal tails, which were previously capped by separate near-identical
-                /// guards that kept letting new report combinations through.
-                double uncappedStoppedSlowOpeningBaseDuration = baseDuration;
-                baseDuration = MFScrollStoppedSlowOpeningBaseDurationCap(
-                    baseDuration,
-                    effectiveOpeningDurationCap);
-                DDLogInfo("MFSCROLL_ADAPTIVE: cadence=%{public}@ gapMs=%.1f units=%lld modeledV=%.1f smoothness=%.2f animatorRunning=0 openingCapMs=%.1f uncappedBaseMs=%.1f baseMs=%.1f action=cap-stopped-slow-opening",
-                           stableSlowCadenceContinuationForTick ? @"remembered" : @"measured",
-                           physicalInputGap * 1000.0,
-                           unitsForThisTick,
-                           stableModeledOutputSpeedForTick,
-                           effectiveSmoothnessAmount,
-                           effectiveOpeningDurationCap * 1000.0,
-                           uncappedStoppedSlowOpeningBaseDuration * 1000.0,
-                           baseDuration * 1000.0);
-            }
-            if (stableIdleWakeOpeningCapBlendForTick > 0.0) {
-                /// Keep the whole early hardware ramp inside report one's responsive envelope. Selecting the
-                /// adaptive cap for a live retarget changed the same opening from 80ms on report one to roughly
-                /// 130ms on report two. The later linear fade still reaches zero continuously, so ordinary
-                /// extremely-slow cadence resumes without a report-count transition.
-                double uncappedIdleWakeBaseDuration = baseDuration;
-                double selectedIdleWakeOpeningCap = MFScrollIdleWakeBaseDurationCap(
-                    configCopyForBlock.stableInitialResponseBaseDurationMax,
-                    effectiveOpeningDurationCap);
-                double cappedIdleWakeBaseDuration = MIN(
-                    uncappedIdleWakeBaseDuration,
-                    selectedIdleWakeOpeningCap);
-                baseDuration = uncappedIdleWakeBaseDuration
-                    + stableIdleWakeOpeningCapBlendForTick
-                    * (cappedIdleWakeBaseDuration - uncappedIdleWakeBaseDuration);
-                DDLogInfo("MFSCROLL_ADAPTIVE: cadence=measured idleGapMs=%.1f idleElapsedMs=%.1f wakeBlend=%.2f smoothness=%.2f animatorRunning=%d openingCapMs=%.1f adaptiveCapMs=%.1f uncappedBaseMs=%.1f baseMs=%.1f action=cap-idle-wake-ramp",
-                           stableIdleWakeOpeningGapForTick * 1000.0,
-                           stableIdleWakeElapsedForTick * 1000.0,
-                           stableIdleWakeOpeningCapBlendForTick,
-                           effectiveSmoothnessAmount,
-                           isRunning,
-                           selectedIdleWakeOpeningCap * 1000.0,
-                           effectiveOpeningDurationCap * 1000.0,
-                           uncappedIdleWakeBaseDuration * 1000.0,
-                           baseDuration * 1000.0);
-            }
-            double acceleratingRampTargetSpeed = delta / baseDuration;
-            double acceleratingRampAnimatorSpeed = magnitudeOfVector(currentSpeed);
-            if (MFScrollShouldCapAcceleratingLowUnitRamp(
-                    stableAdaptiveControlEnabled,
-                    stableHasMeasuredTickInterval,
-                    unitsForThisTick,
-                    scrollDelta,
-                    stablePreviousPointDeltaForTick,
-                    stableModeledOutputSpeedForTick,
-                    stablePreviousModeledOutputSpeedForTick,
-                    stableSlowCadenceSpeedMaxForTick,
-                    acceleratingRampAnimatorSpeed,
-                    acceleratingRampTargetSpeed)) {
-                double uncappedAcceleratingRampBaseDuration = baseDuration;
-                baseDuration = MIN(baseDuration, effectiveOpeningDurationCap);
-                DDLogInfo("MFSCROLL_ADAPTIVE: cadence=measured units=%lld pointPx=%lld previousPointPx=%lld modeledV=%.1f previousModeledV=%.1f currentV=%.1f oldTargetV=%.1f openingCapMs=%.1f uncappedBaseMs=%.1f baseMs=%.1f action=cap-accelerating-low-unit-ramp",
-                           unitsForThisTick,
-                           scrollDelta,
-                           stablePreviousPointDeltaForTick,
-                           stableModeledOutputSpeedForTick,
-                           stablePreviousModeledOutputSpeedForTick,
-                           acceleratingRampAnimatorSpeed,
-                           acceleratingRampTargetSpeed,
-                           effectiveOpeningDurationCap * 1000.0,
-                           uncappedAcceleratingRampBaseDuration * 1000.0,
-                           baseDuration * 1000.0);
-            }
-            if (stableFastTailReport) {
-                double durationScale = configCopyForBlock.stableFastTailDurationScale
-                    + stableFastTailContinuity * (1.0 - configCopyForBlock.stableFastTailDurationScale);
-                baseDuration *= durationScale;
-            }
-            if (stableRestartAfterExpiredFastTailForTick) {
-                DDLogInfo("MFSCROLL_TAIL: action=restart-after-expired-tail gapMs=%.1f smoothness=%.2f openingCapMs=%.1f baseMs=%.1f",
-                           physicalInputGap * 1000.0,
-                           effectiveSmoothnessAmount,
-                           configCopyForBlock.stableInitialResponseBaseDurationMax * 1000.0,
-                           baseDuration * 1000.0);
-            }
-
             /// Get curve and duration
             
             double duration;
             Curve *c;
-            BOOL velocityRetargeted = NO;
             double retargetStartSpeed = magnitudeOfVector(currentSpeed);
-            double retargetTargetSpeed = delta / baseDuration;
-            double retargetBlendDuration = 0.0;
             
             if (!pCurve.useDragCurve) {
                 
@@ -2171,13 +1363,12 @@ static void heavyProcessing(CGEventRef event,
                 /// new curve's average speed. Build a short cubic transition whose initial slope exactly matches the
                 /// current output speed and whose exit slope reaches the new distance/duration target. New input
                 /// therefore begins accelerating on this report while velocity remains continuous across the frame.
-                if (stableAdaptiveControlEnabled
-                    && isRunning
+                if (isRunning
                     && baseCurve != nil
                     && retargetStartSpeed > 0.0
                     && delta > 0.0
                     && baseDuration > 0.0) {
-                    retargetBlendDuration = MIN(24.0 / 1000.0, baseDuration * 0.25);
+                    double retargetBlendDuration = MIN(24.0 / 1000.0, baseDuration * 0.25);
                     double blendUnit = CLIP(retargetBlendDuration / baseDuration, 0.001, 0.25);
                     double startSlope = retargetStartSpeed * baseDuration / delta;
                     double p2x = 1.0 - blendUnit;
@@ -2193,7 +1384,6 @@ static void heavyProcessing(CGEventRef event,
                         @[@(p2x), @(p2y)],
                         @[@1, @1],
                     ] defaultEpsilon:0.01];
-                    velocityRetargeted = YES;
                 }
                 if (baseCurve == nil) {
                     
@@ -2251,43 +1441,6 @@ static void heavyProcessing(CGEventRef event,
             p[@"vector"] = nsValueFromVector(vectorFromDeltaAndDirection(delta, scrollDirection));
             p[@"curve"] = c;
 
-            /// Stable-engine tuning trace. One line per physical report is low-volume on the TB800 and exposes
-            /// whether perceived drift comes from retained distance, the base curve, or the drag tail.
-            double effectiveDragCoefficientForLog = pCurve.dragCoefficient;
-            if (stableBoundsEnabled && pCurve.dragCoefficient < configCopyForBlock.stableFastDragCoefficient) {
-                effectiveDragCoefficientForLog += stableFastness
-                    * (configCopyForBlock.stableFastDragCoefficient - pCurve.dragCoefficient);
-            }
-            DDLogInfo("MFSCROLL_LEGACY: rawV=%.1f filteredV=%.1f modelScale=%.2f bounds=%d rawPx=%.1f tickPx=%lld rateCapPx=%.1f limited=%d retainedPx=%.1f carryCapPx=%.1f droppedPx=%.1f totalPx=%.1f currentV=%.1f smoothness=%.2f adaptiveBlend=%.2f cadenceKnown=%d slowCadence=%d cadenceTargetMs=%.1f cadenceDurationRefMs=%.1f retarget=%d targetV=%.1f blendMs=%.1f baseMs=%.1f durationMs=%.1f glideCoeff=%.2f cadenceMs=%.2f baseCadenceMs=%.2f direction=%ld",
-                       scrollAnalysisResult.DEBUG_velocityInUnitsPerSecondRaw,
-                       scrollAnalysisResult.velocityInUnitsPerSecond,
-                       configCopyForBlock.velocityModelDistanceMultiplier,
-                       stableBoundsEnabled,
-                       pxForThisTickBeforeRateLimit,
-                       pxToScrollForThisTick,
-                       stableRateLimitPx,
-                       stableRateLimited,
-                       pxLeftToScroll,
-                       stableCarryLimitPx,
-                       stableDroppedCarryPx,
-                       delta,
-                       magnitudeOfVector(currentSpeed),
-                       effectiveSmoothnessAmount,
-                       stableAdaptiveSlowSmoothingBlendForTick,
-                       stableHasMeasuredTickInterval,
-                       stableSlowCadenceContinuationForTick,
-                       stableSlowCadenceForTick * 1000.0,
-                       stableSlowCadenceDurationReferenceForTick * 1000.0,
-                       velocityRetargeted,
-                       retargetTargetSpeed,
-                       retargetBlendDuration * 1000.0,
-                       baseDuration * 1000.0,
-                       duration * 1000.0,
-                       effectiveDragCoefficientForLog,
-                       scrollAnalysisResult.timeBetweenTicks == DBL_MAX ? 0.0 : scrollAnalysisResult.timeBetweenTicks * 1000.0,
-                       stableAnimationCadenceIntervalForTick == DBL_MAX ? 0.0 : stableAnimationCadenceIntervalForTick * 1000.0,
-                       (long)scrollDirection);
-            
             /// Debug
             DDLogDebug("Scroll.m: animation init - Returning value: %@", p);
             if ((0)) {
@@ -2340,7 +1493,6 @@ static void heavyProcessing(CGEventRef event,
                            MAX(0.0, (CACurrentMediaTime() - tickTS) * 1000.0),
                            inputQueueDelayMs);
             }
-            legacyRecordOutput((int64_t)distanceDelta, scrollDirection);
             sendScroll(distanceDelta, scrollDirection, YES, animationPhase, momentumHint, config, modificationsForBlock, zoomGestureGeneration);
             
         }];

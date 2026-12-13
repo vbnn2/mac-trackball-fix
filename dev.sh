@@ -174,11 +174,6 @@ do_scroll_tests() {
   test_dir="$(mktemp -d)"
 
   clang -std=c11 -Wall -Wextra -Werror \
-    Tests/ScrollCadencePolicyTests.c \
-    -o "$test_dir/scroll-cadence-tests"
-  "$test_dir/scroll-cadence-tests"
-
-  clang -std=c11 -Wall -Wextra -Werror \
     Tests/DisplayLinkLifecyclePolicyTests.c \
     -o "$test_dir/display-link-lifecycle-tests"
   "$test_dir/display-link-lifecycle-tests"

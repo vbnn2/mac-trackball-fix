@@ -3559,3 +3559,51 @@ STEP-05.
 
 Verification: `./dev.sh scroll-tests` passes; `./dev.sh build` and `CONFIG=Release ./dev.sh build` both report
 `BUILD SUCCEEDED`; `git diff --check` passes. Not yet deployed; physical verification is STEP-05.
+
+## 2026-12-13 — TB800 legacy classifiers deleted; the TouchAnimator fallback is plain Regular
+
+Motivation: STEP-01 made ring-live the only TB800 engine in every build. The TB800 is the owner's only mouse, and
+Magic Mouse/trackpad events are continuous or phased, so `isHandledPhysicalScroll` passes them through untouched.
+After ring-live the TouchAnimator path serves only effects (zoom, rotate, pinch, Cmd-Tab, three-finger swipe),
+System acceleration, non-Regular curves and TB800 reports ring-live declines (correlation misses). Its ~850 lines
+of TB800 cadence shaping no longer had a device to tune for. This is a requested removal, not a captured symptom.
+
+Evidence: the block-by-block classification in plan `12-13-retire-legacy-scroll`, `work/heavyprocessing-map.md`
+(STEP-02.1). It found the stable engine gated on the curve (`animationCurve == LowInertia`), never on the device,
+and listed each block as shared, fallback-needed or TB800-only. The owner (2026-12-13) resolved its three open rows
+(adaptive slow-smoothing blend, adaptive slow smoothness, first-report base-duration cap) as drop.
+
+Root cause: the legacy engine accumulated TB800-hardware classifiers (sparse cadence, mechanical rebound, wake ramp,
+point-delta amplification) that ring-live now owns for every eligible TB800 report.
+
+Change (`Scroll.m`, `dev.sh`, `DEVELOPING.md`; plan STEP-02.2): delete the `stableAdaptiveControlEnabled` gate and
+everything behind it: adaptive slow smoothness, the first-report base-duration cap, remembered/measured slow
+cadence, raw-acceleration cadence, idle-wake baseline and ramp caps, settling-tail micro-glide, fast-tail blend and
+expired-tail restart, sharp-deceleration, stopped slow-opening and accelerating low-unit ramp caps, `physicalInputGap`
+and the twelve `_stable*` session statics with their reset clauses, plus the `MFSCROLL_TAIL`, `MFSCROLL_ADAPTIVE`,
+`MFSCROLL_LEGACY` and `MFSCROLL_OUTPUT` telemetry. Delete `ScrollCadencePolicy.h`, `Tests/ScrollCadencePolicyTests.c`
+and their `do_scroll_tests` block. The base-duration curve samples `timeBetweenTicks` directly. The velocity-
+continuous retarget Bezier is kept and now gated on a running animator with a non-nil base curve instead of on
+Regular.
+
+The adaptive slow smoothness, the first-report cap and TB800 cadence shaping were removed because the TB800 is the
+only mouse and ring-live owns it. Fallback reports (correlation misses, effects) now get plain Regular TouchAnimator
+behaviour with the selected Smoothness. The first-report invariant ("bounded normal-smoothness start") now holds
+through ring-live's opening response, not the fallback; without adaptive smoothing a fallback first report already
+uses normal smoothness.
+
+Preserved behavior: immediate handling; `MFSCROLL_DIRECTION` cancels the old session and still delivers the current
+report; terminal phases; target/modifier/config/display resets; separate rate, initial-distance and carry bounds and
+fast-drag friction (`stableBoundsEnabled`); `unitsForThisTick`; ScrollAnalyzer; `ScrollOutputPolicy.h`; zoom
+latch/end, the Cmd-Tab key release, effect output mapping and `sendOutputEvents`; ring-live routing,
+`MFSCROLL_RING_*` records and every value `ringMotionConfigSnapshot` reads; `MFSCROLL_LATENCY` on the fallback.
+
+Verification: `./dev.sh scroll-tests` passes (display-link lifecycle, output policy, correlator, motion model,
+nine captured replays, volume filter, seven analyzer tests) minus the deleted cadence suite. `./dev.sh build`
+(Release) and `./dev.sh debug build` both report `BUILD SUCCEEDED`; `git diff --check` passes. Not deployed; the
+physical pass is STEP-05.
+
+Remaining tradeoffs: a correlation-miss TB800 report or an effect report no longer gets slow smoothing, rebound or
+wake-ramp shaping, so an isolated miss during sparse motion may look like a short normal-smoothness burst. Non-Regular
+curves with a linear drag base curve now also get the velocity-continuous retarget. The four kept `stable*` bound
+names are now misnomers. Fallback output cadence is no longer logged; only `MFSCROLL_LATENCY` remains for it.

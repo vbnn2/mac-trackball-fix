@@ -216,24 +216,16 @@ with hardware report frequency. Initial distance and retained carry have separat
 speed from becoming a large first jump or a delayed motion queue. Near overload it uses stronger release friction. A
 direction change cancels the old coast immediately and preserves the first opposite report. Opposite hardware input
 is not held behind a rebound classifier: captured mechanical rebound and a deliberate slow reversal overlap in both
-timing and velocity, so suppressing one also pauses the other. `MFSCROLL_LEGACY` records input mapping and carry behavior; `MFSCROLL_OUTPUT` aggregates the integer
-pixel events applications actually receive, including effective event rate and maximum gap.
+timing and velocity, so suppressing one also pauses the other.
 
 Regular animated scrolling emits phase-less high-resolution pixel-wheel events. It does not promote continuous wheel
 output to standalone momentum: Telegram ignores that stream, while Chromium can stall on synthetic gesture phases.
 Effects that intentionally emulate trackpad gestures remain on the separate `GestureScrollSimulator` path. A
 frontmost-app change resets any session owned by the previous app so a newly activated browser starts cleanly.
 
-Regular-path Smoothness is adaptive at the bottom of the speed range. **Smoothness** sets normal/fast blending,
-**Slow Smoothness** sets the zero-speed endpoint, and **Adaptive Until** sets where the smoothstep transition has
-returned to normal as a percentage of Maximum Speed. The smoothness readouts expose the actual duration multiplier
-(`0.4×...1.6×`) used by the engine. Adaptation follows speed during both acceleration and deceleration.
-`MFSCROLL_LEGACY.smoothness` logs the effective value and `adaptiveBlend` logs how much slow blending is applied.
-If a fast gesture has already stopped and the ring emits one late, very-low-velocity report, only that first report is
-shortened and reduced instead of discarded. `MFSCROLL_TAIL` records this narrow settling path. A second slow report
-proves continued movement and restores full distance plus speed-adaptive smoothing. To avoid a velocity notch during
-fast-to-slow deceleration, the first report's protection is itself blended against existing animation speed: strong at
-a complete stop and fully inactive by 400 px/s. Re-acceleration arms the one-report protection again.
+Adaptive slow smoothness, sparse-cadence memory and settling protection belong to the ring-live renderer, which owns
+every eligible TB800 report. Reports that fall back to TouchAnimator (correlation misses, effects, System acceleration,
+non-Regular curves) use the plain selected Smoothness, without TB800 cadence shaping.
 
 ### Fork feature map
 
