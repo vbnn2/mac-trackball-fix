@@ -19,6 +19,10 @@ SDK and Command Line Tools installed.
 ./dev.sh logs                # optional: stream live logs in another terminal
 ```
 
+Every command builds **Release** by default, so what you run is what ships. Use
+`./dev.sh debug <command>` (or `CONFIG=Debug ./dev.sh <command>`) only when you need a Debug
+build: asserts, `DDLogDebug` output, and the prerelease-only behaviour.
+
 Then grant **Accessibility** permission when macOS prompts (System Settings → Privacy &
 Security → Accessibility). Without it the Helper starts but installs no event tap, so
 nothing happens and you get no error.
@@ -69,8 +73,9 @@ Optional environment variables:
 
 The command produces the signed and notarized artifact locally. It does not create a GitHub release,
 upload files, generate a Sparkle appcast, or sign a Sparkle update feed. No Apple credentials are
-stored in the repository. The existing Release build phase increments `CFBundleVersion` in both
-source Info.plists; keep that version bump when the release is accepted.
+stored in the repository. Only `publish` increments `CFBundleVersion` in both
+source Info.plists (it passes `MF_BUMP_BUILD_NUMBER=YES` to the build phases); keep that version
+bump when the release is accepted. Everyday Release builds leave the plists untouched.
 
 ---
 
@@ -139,7 +144,8 @@ workflow.
   localized UI — not to test behavior.
 
 So verification for scroll/button work is **manual**: run the Helper, use the trackball, read
-the logs. Debug builds log scroll internals via `DDLogDebug` (see §5).
+the logs. Debug builds (`./dev.sh debug run`) also log scroll internals via `DDLogDebug` (see §5);
+the `MFSCROLL_*` telemetry is logged at Info level, so Release captures it too.
 
 Minimum regression pass for input changes:
 

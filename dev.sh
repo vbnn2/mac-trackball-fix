@@ -7,6 +7,9 @@
 # The default run flow preserves that real app/helper lifecycle.
 #
 # Usage: ./dev.sh <command>
+#   Builds Release by default. For a Debug build: ./dev.sh debug <command> (or CONFIG=Debug).
+#   Only publish bumps CFBundleVersion, so everyday builds leave git clean.
+#
 #   build     Build the app (embeds the Helper)
 #   run       Build, launch the GUI, and restart its launchd-managed Helper
 #   run-helper  Build and run only the embedded Helper in the foreground (advanced)
@@ -24,6 +27,7 @@
 #   logs-record-stop  Stop background recording and print the saved file path
 #   ring-capture-report [file]  Summarize raw-HID/CG pairing from a scroll capture
 #   clean     Wipe DerivedData for this project
+#   debug <command>  Run <command> with a Debug build
 
 set -euo pipefail
 
@@ -33,7 +37,7 @@ APP_NAME="Mac Mouse Fix"    # product name (.app on disk)
 HELPER_NAME="Mac Mouse Fix Helper"
 HELPER_LABEL="com.pixeption.mac-mouse-fix.helper"
 TEST_SCHEME="Tests"
-CONFIG="${CONFIG:-Debug}"
+CONFIG="${CONFIG:-Release}"
 DESTINATION="platform=macOS,arch=arm64"
 ARCH_SETTINGS=("ARCHS=arm64" "ONLY_ACTIVE_ARCH=YES")
 RELEASE_SCHEME="App - Release"
@@ -331,6 +335,7 @@ do_publish() {
     "CODE_SIGN_IDENTITY=$PUBLISH_IDENTITY_RESOLVED" \
     "DEVELOPMENT_TEAM=$PUBLISH_TEAM_ID_RESOLVED" \
     "OTHER_CODE_SIGN_FLAGS=--timestamp" \
+    "MF_BUMP_BUILD_NUMBER=YES" \
     archive | tee "$publish_dir/archive.log"
 
   [ -d "$archive_app" ] || die "Archive did not contain $APP_NAME.app"
@@ -401,6 +406,11 @@ do_publish() {
 }
 
 case "${1:-run}" in
+  debug)
+    shift
+    CONFIG=Debug exec "$0" "$@"
+    ;;
+
   build)
     do_build
     echo "==> App: $(APP_PATH)"

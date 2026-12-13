@@ -94,7 +94,8 @@ Useful commands:
 
 | Command | Purpose |
 |---|---|
-| `./dev.sh build` | Build the `App` scheme, including the embedded helper |
+| `./dev.sh build` | Build the `App` scheme (Release), including the embedded helper |
+| `./dev.sh debug <command>` | Run any command with a Debug build instead |
 | `./dev.sh run` | Build, launch the GUI, and restart the launchd-managed embedded Helper |
 | `./dev.sh run-helper` | Run only the embedded Helper in the foreground for low-level debugging |
 | `./dev.sh app` | Build and launch only the GUI |
