@@ -460,38 +460,14 @@ import Cocoa
         pxAtRefSpeed * refSpeed * (30.0 * max(0.1, u_maxSpeed))
     }()
 
-    /// Sparse, very slow ring reports need more temporal blending than fast reports. `u_smoothnessAmount` remains
-    /// the normal/fast value; below `u_adaptiveSmoothnessEndSpeedRatio` of Maximum Speed, effective smoothness eases
-    /// from `u_slowSmoothnessAmount` back to that value. A smoothstep transition avoids a perceptible boundary, and
-    /// the slow value never reduces a higher normal value. Both thresholds are exposed in the Scrolling tab.
-
     /// A new gesture has no cadence measurement, so its first report is deliberately small and cannot yet reveal
     /// whether the ring is accelerating. Keep that report visibly responsive instead of spreading its typical 20px
     /// across the normal ~160ms base curve.
     @objc let stableInitialResponseBaseDurationMax: TimeInterval = 80.0 / 1000.0
 
-    /// Current TB800 captures show a distinct response-shape regression after long wheel idle: the first output is
-    /// delivered within one display frame, but the next few hardware reports can remain at one unit long enough for
-    /// maximum Slow Smoothness to make the physical wake-up ramp feel stuck. Starts after 4–5 seconds do not show
-    /// the reported problem. Arm only after the observed 20-second boundary. Hold the opening-duration cap through
-    /// the measured 750ms hardware-ramp interval, then continuously fade it away over the following 750ms. Both a
-    /// stopped response and a live retarget use the same uninflated cap as report one, keeping the opening response
-    /// consistent across sparse hardware reports. Silence before report two must not consume most of the protection.
-    /// No input is delayed, and larger/faster input exits on that report.
-    @objc let stableIdleWakeMinimumIdle: TimeInterval = 20.0
-    @objc let stableIdleWakeResponseHoldDuration: TimeInterval = 750.0 / 1000.0
-    @objc let stableIdleWakeResponseFadeDuration: TimeInterval = 750.0 / 1000.0
-
-    /// A captured long-idle start emitted a one-unit/one-point report in the opposite direction 250ms before the
-    /// real ramp. Keep that ambiguous physical report visible without turning it into the ordinary ~32px opening.
-    /// The 10px/50ms bounds match the already accepted stopped settling micro-response; the next report is processed
-    /// at full distance immediately and is never held for direction confirmation.
-    @objc let stableIdleWakeBaselineDistanceMax: Double = 10.0
-    @objc let stableIdleWakeBaselineBaseDurationMax: TimeInterval = 50.0 / 1000.0
-
     /// Keep enough cadence history to recognize extremely slow same-direction trackball movement even when its
     /// reports cross the 500ms gesture-grouping timeout. Acceleration, clicks, and target changes clear this memory
-    /// immediately; a slow reversal can retain its scalar cadence only through the shorter reversal taper below.
+    /// immediately.
     @objc let stableSlowCadenceMemoryMaxInterval: TimeInterval = 1.5
     @objc let stableSlowCadenceEstimateAlpha: Double = 0.5
 
@@ -499,23 +475,6 @@ import Cocoa
     /// The cap limits the tail after a single very sparse report; incoming input always replans it immediately.
     @objc let stableSlowCadenceBaseDurationRatio: Double = 0.75
     @objc let stableSlowCadenceBaseDurationMax: TimeInterval = 900.0 / 1000.0
-
-    /// The three-report tick-time average intentionally smooths steady motion and deceleration, but it must not keep
-    /// animation duration slow after the velocity model has already detected acceleration. Use the current raw
-    /// interval only when it is materially shorter than the average; smaller timing jitter keeps the smoother.
-    @objc let stableAccelerationCadenceRawIntervalRatioMax: Double = 0.75
-
-    /// An abrupt one- or two-unit deceleration edge is not trustworthy evidence that a later sparse report belongs
-    /// to deliberate extremely-slow motion. Captures of the reported weak starts dropped to 7–12% of the preceding
-    /// modeled speed; use a conservative 25% boundary so gradual careful deceleration continues to seed cadence.
-    /// If the animator has already stopped, cap that edge's response to the adaptive opening envelope as well.
-    @objc let stableSharpDecelerationCurrentSpeedRatioMax: Double = 0.25
-
-    /// A very close slow reversal is usually part of careful continuous movement, so preserve its cadence in full.
-    /// Past this point, fade cadence influence to zero at `consecutiveScrollTickIntervalMax`: a later reversal is a
-    /// fresh deliberate input and must not turn its first ~20px into a long sparse-cadence glide. Same-direction
-    /// sparse input keeps the existing full-cadence range through that boundary.
-    @objc let stableSlowCadenceReversalFullBlendMaxInterval: TimeInterval = 200.0 / 1000.0
 
     /// Keep the first report bounded even though the sustained speed ceiling is intentionally high. The first report
     /// has no measured duration, so applying the full pixels/second ceiling to an assumed interval would create a
@@ -535,37 +494,6 @@ import Cocoa
     /// spin. At the speed ceiling, raise friction to at least this value. The user's Glide setting still wins when
     /// it requests even stronger friction.
     @objc let stableFastDragCoefficient: Double = 32.0
-
-    /// Mark that a gesture reached the fast range so a late mechanical settling report can receive the narrow
-    /// one-report tail treatment below. This does not change the phase of continuous wheel output.
-    @objc lazy var stableFastGestureSpeed: Double = {
-        pxAtRefSpeed * refSpeed * 1.5
-    }()
-
-    /// A free-spinning ring can emit one last low-velocity report well after a fast gesture has visually stopped.
-    /// Do not discard it: a resumed scroll is indistinguishable at arrival time. Instead, make that one report small
-    /// and brief so mechanical settling cannot look like a second gesture while a real resume remains responsive.
-    @objc let stableFastTailInputGapMin: TimeInterval = 120.0 / 1000.0
-    @objc let stableFastTailRawVelocityMax: Double = 10.0
-    @objc let stableFastTailAnimatorSpeedMax: Double = 1000.0
-    /// Tail protection fades continuously as existing output motion rises. By this speed the report is part of an
-    /// active deceleration and receives full distance plus normal adaptive smoothing.
-    @objc let stableFastTailContinuitySpeed: Double = 400.0
-    @objc let stableFastTailDistanceScale: Double = 0.25
-    @objc let stableFastTailDurationScale: Double = 0.55
-
-    /// After a fast free-spin, the hardware can emit one final one-unit report after the visible motion is already
-    /// settling. Captures place that mechanical rebound within 150–320 ms of the last fast input; a later report
-    /// is a resumed physical scroll and must take the normal first-report path. Same-direction reports leave a
-    /// live glide alone.
-    /// When no useful glide exists, emit a short, bounded micro-glide: large enough that a deliberate first report is
-    /// visible, but much smaller than the normal accelerated tick so mechanical settling cannot become a second
-    /// gesture. A new report cancels/retargets this animator immediately.
-    @objc let stableSettlingTailWindowMax: TimeInterval = 320.0 / 1000.0
-    @objc let stableSettlingTailPointDeltaMax: Int64 = 1
-    @objc let stableSettlingTailResponsiveDistanceMax: Int64 = 10
-    @objc let stableSettlingTailResponsiveDistanceMin: Int64 = 4
-    @objc let stableSettlingTailResponsiveDuration: TimeInterval = 50.0 / 1000.0
 
     // MARK: Invert ball scrolling (fork)
 
@@ -771,9 +699,6 @@ import Cocoa
     ///     - Used to define accelerationCurve. If the time interval between two ticks becomes less than `consecutiveScrollTickInterval_AccelerationEnd` seconds, then the accelerationCurve becomes managed by linear extension of the bezier instead of the bezier directly.
     ///     - This should ideally be equal to `consecutiveScrollTickIntervalMin`. For an explanation why it's different at the moment, see the notes on consecutiveScrollTickIntervalMin
     
-    /// Note: We are just using RollingAverge for smoothing, not ExponentialSmoothing, so this is currently unused.
-    @objc lazy var ticksPerSecond_DoubleExponentialSmoothing_InputValueWeight: Double = 0.5
-    @objc lazy var ticksPerSecond_DoubleExponentialSmoothing_TrendWeight: Double = 0.2
     @objc lazy var ticksPerSecond_ExponentialSmoothing_InputValueWeight: Double = 0.5
     /// ^  Notes:
     ///     1.0 -> Turns off smoothing. I like this the best
@@ -886,9 +811,7 @@ import Cocoa
             break
         }
 
-        /// SCALE the step duration; don't replace it. On the stable Regular path, Scroll.m applies a second relative
-        /// adjustment whose very-slow endpoint and transition speed are controlled by `u_slowSmoothnessAmount` and
-        /// `u_adaptiveSmoothnessEndSpeedRatio`.
+        /// SCALE the step duration; don't replace it.
         ///     `baseMsPerStepCurve` is speed-adaptive: Scroll.m:743 maps timeBetweenTicks onto 0...1 and samples it,
         ///     so the animation shortens (180 -> 110ms on LowInertia) as ticks arrive faster, letting the animator
         ///     keep up with fast scrolling. An earlier version of this pinned a single fixed duration and dropped
