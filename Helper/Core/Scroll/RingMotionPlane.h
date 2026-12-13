@@ -78,7 +78,7 @@ static inline MFRingMotionUpdate MFRingMotionPlaneApplyReport(
     MFRingMotionReport report
 ) {
     MFRingMotionState *state = MFRingMotionPlaneStateForAxis(plane, axis);
-    if (state == NULL || plane->generation != report.generation) {
+    if (config == NULL || state == NULL || plane->generation != report.generation) {
         MFRingMotionUpdate update = { 0 };
         update.staleGeneration = plane != NULL
             && plane->generation != report.generation;

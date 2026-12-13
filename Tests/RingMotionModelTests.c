@@ -71,6 +71,64 @@ static void testCurrentUIParameterMapping(void) {
     assert(MFRingMotionConfigIsValid(&config));
 }
 
+static void testHorizontalAccelerationIsGentlerAndVerticalIsUnchanged(void) {
+    MFRingMotionConfig config = MFRingMotionConfigDefault();
+    MFRingMotionConfig verticalConfig = MFRingMotionConfigForAxis(
+        config, kMFRingAxisVertical);
+    assert(memcmp(&config, &verticalConfig, sizeof(config)) == 0);
+    MFRingMotionConfig horizontalConfig = MFRingMotionConfigForAxis(
+        config, kMFRingAxisHorizontal);
+    assert(horizontalConfig.accelerationGamma == 1.25);
+    horizontalConfig.accelerationGamma = config.accelerationGamma;
+    assert(memcmp(&config, &horizontalConfig, sizeof(config)) == 0);
+
+    const double speeds[] = { 5.0, 10.0, 20.0, 40.0, 80.0 };
+    for (unsigned i = 0; i < sizeof(speeds) / sizeof(speeds[0]); ++i) {
+        MFRingMotionPlane plane;
+        MFRingMotionPlaneInitialize(&plane, 1);
+        MFRingMotionState originalVertical;
+        MFRingMotionInitialize(&originalVertical, 1);
+        MFRingMotionPlaneApplyReport(
+            &config, &plane, kMFRingAxisHorizontal, report(1, 0.0, 1));
+        MFRingMotionPlaneApplyReport(
+            &config, &plane, kMFRingAxisVertical, report(1, 0.0, 1));
+        MFRingMotionApplyReport(&config, &originalVertical, report(1, 0.0, 1));
+
+        MFRingMotionUpdate horizontal = MFRingMotionPlaneApplyReport(
+            &config, &plane, kMFRingAxisHorizontal,
+            report(1, 1.0 / speeds[i], 1));
+        MFRingMotionUpdate vertical = MFRingMotionPlaneApplyReport(
+            &config, &plane, kMFRingAxisVertical,
+            report(1, 1.0 / speeds[i], 1));
+        MFRingMotionUpdate original = MFRingMotionApplyReport(
+            &config, &originalVertical, report(1, 1.0 / speeds[i], 1));
+        assert(horizontal.accepted && vertical.accepted && original.accepted);
+        assert(memcmp(&plane.vertical, &originalVertical,
+                      sizeof(originalVertical)) == 0);
+        assert(horizontal.rawSpeedUnitsPerSecond == vertical.rawSpeedUnitsPerSecond);
+        assert(horizontal.filteredSpeedUnitsPerSecond == vertical.filteredSpeedUnitsPerSecond);
+        assert(fabs(horizontal.pixelsPerUnit
+                    - 20.0 * pow(speeds[i] / 5.0, 0.25)) < 1e-9);
+        assert(fabs(vertical.pixelsPerUnit - 20.0 * speeds[i] / 5.0) < 1e-9);
+        assertFiniteAndBounded(&config, &plane.horizontal);
+        assertFiniteAndBounded(&config, &plane.vertical);
+
+        MFRingMotionFrame expected = MFRingMotionAdvance(
+            &originalVertical, 1.0 / 144.0);
+        MFRingMotionPlaneFrame frame = MFRingMotionPlaneAdvance(&plane, 1.0 / 144.0);
+        assert(frame.vertical.distancePixels == expected.distancePixels);
+        assert(frame.horizontal.distancePixels > 0.0);
+        MFRingMotionState verticalBefore = plane.vertical;
+        MFRingMotionUpdate reversal = MFRingMotionPlaneApplyReport(
+            &config, &plane, kMFRingAxisHorizontal,
+            report(1, 2.0 / speeds[i], -1));
+        assert(reversal.accepted && reversal.directionChanged);
+        assert(reversal.carriedVelocityPixelsPerSecond == 0.0);
+        assert(reversal.velocityAfterPixelsPerSecond < 0.0);
+        assert(memcmp(&verticalBefore, &plane.vertical, sizeof(verticalBefore)) == 0);
+    }
+}
+
 static void testSecondSparseReportEstablishesOverlapImmediately(void) {
     MFRingMotionConfig config = MFRingMotionConfigDefault();
     MFRingMotionState state;
@@ -836,6 +894,7 @@ int main(void) {
     testCapturedCGFallbackCannotPoisonRawMotion();
     testNormalDistanceForResumedOpenings();
     testCurrentUIParameterMapping();
+    testHorizontalAccelerationIsGentlerAndVerticalIsUnchanged();
     testFirstReportIsImmediateNormalAndBounded();
     testSecondSparseReportEstablishesOverlapImmediately();
     testLowSpeedFrequencyIgnoresDirection();

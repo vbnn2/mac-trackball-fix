@@ -3501,3 +3501,34 @@ distance/rate protection, same-direction integration, independent axes, target/e
 intact. Horizontal slow reversals intentionally lose timing continuity and may change response distance/decay.
 Physical feel, app/display/effect cases, and telemetry confirmation remain manual checks; automated tests do not
 establish their physical outcome.
+
+## 2026-09-30 — gentler horizontal acceleration without changing vertical
+
+Request/evidence: horizontal speed changes felt too abrupt; the user requested a more linear response with no
+vertical change. No current rolling capture or segment existed in `/tmp`. Code inspection confirmed that both
+physical axes used the same acceleration exponent, defaulting to quadratic output speed. This is a requested
+response-curve adjustment, not a captured diagnosis of queue, display, target, or hardware delay.
+
+Change (`RingMotionPlane.h`, `Scroll.m`, `RingMotionReplay.c`): derive an axis-specific config copy, reducing only
+horizontal's exponent offset from linear to one quarter: `gammaX = 1 + (gamma - 1) * 0.25`. At defaults this changes
+the output-speed exponent from `2.0` to `1.25`; doubling input speed increases mapped output speed by approximately
+`2.38x` instead of `4x` before caps. Sensitivity at the five-counts/s reference is preserved. Live plane updates,
+shadow predictions, and captured replays use the same helper; vertical receives the original config unchanged.
+
+Preserved behavior: frequency filtering, immediate input processing, opening protection, independent axes,
+same-direction carry, horizontal reversal frequency reset, vertical slow-reversal frequency preservation, atomic
+sign cancellation, distance/velocity/area caps, target/config/display resets, and fallback/effect eligibility.
+No delay, report gate, additional reservoir, or change to the legacy compatibility engine is introduced.
+
+Verification: `./dev.sh scroll-tests` and `git diff --check` pass. New tests sweep five horizontal rates from
+`5–80 counts/s`, verify the gentler transfer, compare vertical state and frame output exactly against the original
+scalar model during interleaved axis reports, and prove horizontal reversal leaves vertical state untouched.
+All captured sparse/active/paused reversal, rebound, horizontal, target-reset, packetization/refresh/property,
+cadence, lifecycle, output, correlator, and seven analyzer tests pass. The initial sandboxed build could not write
+Swift/Clang caches; `./dev.sh build` with normal cache access completed with `BUILD SUCCEEDED`.
+
+Remaining tradeoff/manual verification: fast horizontal motion intentionally travels less for the same input;
+the reference sensitivity and existing output ceilings remain intact. Physical slow/fast ramps, stopping/rebound,
+both horizontal directions, overlapping Wheel/Pan, target/display switches, and app/effect compatibility require
+a live feel check. `system_profiler SPDisplaysDataType` listed only the GPU, with no active display, so the helper
+was not restarted into the previously documented no-display startup assertion. No physical outcome is claimed.
