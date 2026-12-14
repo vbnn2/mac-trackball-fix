@@ -16,7 +16,7 @@
 #   app       Build and launch only the main app GUI
 #   test      Build + run the "Tests" scratch app (there is NO unit test suite)
 #   scroll-tests  Run deterministic scroll policy regressions
-#   install   Build, then copy the app to /Applications (stable path for permissions)
+#   install   Build, copy the app to /Applications (stable path for permissions), and re-enable its Helper
 #   publish-check  Validate Developer ID and notarization prerequisites
 #   publish   Archive, notarize, staple, verify, and package an arm64 Release build
 #   stop      Kill any running Helper / app instances
@@ -465,7 +465,7 @@ case "${1:-run}" in
     rm -rf "/Applications/$APP_NAME.app"
     cp -R "$(APP_PATH)" /Applications/
     echo "==> Installed. Launching…"
-    open "/Applications/$APP_NAME.app"
+    open "/Applications/$APP_NAME.app" --args --dev-restart-helper
     ;;
 
   publish-check)
