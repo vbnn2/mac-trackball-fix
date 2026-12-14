@@ -29,7 +29,8 @@ static inline MFRingMotionConfig MFRingMotionConfigForAxis(
     MFRingAxis axis
 ) {
     if (axis == kMFRingAxisHorizontal) {
-        config.accelerationGamma = 1.0 + (config.accelerationGamma - 1.0) * 0.25;
+        config.accelerationGamma = 1.0;
+        config.fastDecayMinimumSeconds = config.normalDecaySeconds;
     }
     return config;
 }

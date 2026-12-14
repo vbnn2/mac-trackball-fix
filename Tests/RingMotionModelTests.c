@@ -71,15 +71,17 @@ static void testCurrentUIParameterMapping(void) {
     assert(MFRingMotionConfigIsValid(&config));
 }
 
-static void testHorizontalAccelerationIsGentlerAndVerticalIsUnchanged(void) {
+static void testHorizontalIsLinearAndVerticalIsUnchanged(void) {
     MFRingMotionConfig config = MFRingMotionConfigDefault();
     MFRingMotionConfig verticalConfig = MFRingMotionConfigForAxis(
         config, kMFRingAxisVertical);
     assert(memcmp(&config, &verticalConfig, sizeof(config)) == 0);
     MFRingMotionConfig horizontalConfig = MFRingMotionConfigForAxis(
         config, kMFRingAxisHorizontal);
-    assert(horizontalConfig.accelerationGamma == 1.25);
+    assert(horizontalConfig.accelerationGamma == 1.0);
+    assert(horizontalConfig.fastDecayMinimumSeconds == config.normalDecaySeconds);
     horizontalConfig.accelerationGamma = config.accelerationGamma;
+    horizontalConfig.fastDecayMinimumSeconds = config.fastDecayMinimumSeconds;
     assert(memcmp(&config, &horizontalConfig, sizeof(config)) == 0);
 
     const double speeds[] = { 5.0, 10.0, 20.0, 40.0, 80.0 };
@@ -107,8 +109,7 @@ static void testHorizontalAccelerationIsGentlerAndVerticalIsUnchanged(void) {
                       sizeof(originalVertical)) == 0);
         assert(horizontal.rawSpeedUnitsPerSecond == vertical.rawSpeedUnitsPerSecond);
         assert(horizontal.filteredSpeedUnitsPerSecond == vertical.filteredSpeedUnitsPerSecond);
-        assert(fabs(horizontal.pixelsPerUnit
-                    - 20.0 * pow(speeds[i] / 5.0, 0.25)) < 1e-9);
+        assert(fabs(horizontal.pixelsPerUnit - 20.0) < 1e-9);
         assert(fabs(vertical.pixelsPerUnit - 20.0 * speeds[i] / 5.0) < 1e-9);
         assertFiniteAndBounded(&config, &plane.horizontal);
         assertFiniteAndBounded(&config, &plane.vertical);
@@ -887,7 +888,9 @@ static void testCapturedCGFallbackCannotPoisonRawMotion(void) {
             MFRingMotionUpdate fast = MFRingMotionPlaneApplyReport(
                 &config, &plane, axis, report(1571, 100.080995, sign));
             assert(fast.accepted && fast.rawSpeedUnitsPerSecond > 35.0);
-            assert(fast.pixelsPerUnit > clean.pixelsPerUnit);
+            assert(axis == kMFRingAxisVertical
+                ? fast.pixelsPerUnit > clean.pixelsPerUnit
+                : fast.pixelsPerUnit == clean.pixelsPerUnit);
             assertFiniteAndBounded(&config, state);
         }
     }
@@ -897,7 +900,7 @@ int main(void) {
     testCapturedCGFallbackCannotPoisonRawMotion();
     testNormalDistanceForResumedOpenings();
     testCurrentUIParameterMapping();
-    testHorizontalAccelerationIsGentlerAndVerticalIsUnchanged();
+    testHorizontalIsLinearAndVerticalIsUnchanged();
     testFirstReportIsImmediateNormalAndBounded();
     testSecondSparseReportEstablishesOverlapImmediately();
     testLowSpeedFrequencyIgnoresDirection();

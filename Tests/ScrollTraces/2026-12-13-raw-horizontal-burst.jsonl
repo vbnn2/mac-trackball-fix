@@ -1,0 +1,22 @@
+{"kind":"metadata","schema":"mf-scroll-trace-v1","fixture":"2026-12-13-raw-horizontal-burst","device":"Kensington Expert Mouse TB800 EQ 2.4GHz","source":"sanitized MFSCROLL_RING capture","captureDate":"2026-12-13","scenario":"One slow horizontal count, a 332 ms pause, then an 18-count opposite Pan burst at 5 ms median spacing (about 200 reports/s, no ramp) that ring-live flung to 22,094 px/s in the capture; dedicated Pan maps it linearly."}
+{"kind":"session","timestamp":0.0,"event":"reset","targetGeneration":1,"display":2}
+{"kind":"input","timestamp":0.0,"axis":"horizontal","rawUnits":1,"cgLine":5,"cgPoint":59,"source":"hid"}
+{"kind":"input","timestamp":0.331996,"axis":"horizontal","rawUnits":-1,"cgLine":-1,"cgPoint":-1,"source":"hid"}
+{"kind":"input","timestamp":0.337002,"axis":"horizontal","rawUnits":-1,"cgLine":-1,"cgPoint":-12,"source":"hid"}
+{"kind":"input","timestamp":0.341998,"axis":"horizontal","rawUnits":-1,"cgLine":-4,"cgPoint":-46,"source":"hid"}
+{"kind":"input","timestamp":0.347048,"axis":"horizontal","rawUnits":-1,"cgLine":-6,"cgPoint":-61,"source":"hid"}
+{"kind":"input","timestamp":0.351997,"axis":"horizontal","rawUnits":-1,"cgLine":-6,"cgPoint":-70,"source":"hid"}
+{"kind":"input","timestamp":0.357034,"axis":"horizontal","rawUnits":-1,"cgLine":-7,"cgPoint":-77,"source":"hid"}
+{"kind":"input","timestamp":0.362021,"axis":"horizontal","rawUnits":-1,"cgLine":-8,"cgPoint":-84,"source":"hid"}
+{"kind":"input","timestamp":0.367002,"axis":"horizontal","rawUnits":-1,"cgLine":-8,"cgPoint":-89,"source":"hid"}
+{"kind":"input","timestamp":0.37001,"axis":"horizontal","rawUnits":-1,"cgLine":-9,"cgPoint":-97,"source":"hid"}
+{"kind":"input","timestamp":0.376,"axis":"horizontal","rawUnits":-1,"cgLine":-9,"cgPoint":-97,"source":"hid"}
+{"kind":"input","timestamp":0.382996,"axis":"horizontal","rawUnits":-1,"cgLine":-9,"cgPoint":-97,"source":"hid"}
+{"kind":"input","timestamp":0.387037,"axis":"horizontal","rawUnits":-1,"cgLine":-9,"cgPoint":-97,"source":"hid"}
+{"kind":"input","timestamp":0.390999,"axis":"horizontal","rawUnits":-1,"cgLine":-9,"cgPoint":-97,"source":"hid"}
+{"kind":"input","timestamp":0.395998,"axis":"horizontal","rawUnits":-1,"cgLine":-9,"cgPoint":-97,"source":"hid"}
+{"kind":"input","timestamp":0.399997,"axis":"horizontal","rawUnits":-1,"cgLine":-9,"cgPoint":-97,"source":"hid"}
+{"kind":"input","timestamp":0.40699,"axis":"horizontal","rawUnits":-1,"cgLine":-9,"cgPoint":-97,"source":"hid"}
+{"kind":"input","timestamp":0.409992,"axis":"horizontal","rawUnits":-1,"cgLine":-9,"cgPoint":-97,"source":"hid"}
+{"kind":"input","timestamp":0.41598,"axis":"horizontal","rawUnits":-1,"cgLine":-9,"cgPoint":-97,"source":"hid"}
+{"kind":"expected","invariant":"linear","pixelsPerUnit":20,"maximumVelocity":6000}

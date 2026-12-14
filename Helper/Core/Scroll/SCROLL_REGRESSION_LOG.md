@@ -3677,3 +3677,65 @@ Follow-up (2026-12-14, owner feel check): "a bit glide too much when release, sl
 drops to `r = 0.25 + 0.38 x clamp(slowSmoothness, 0, 1)`, so the 0.90 default gives 0.592 and the owner's 0.919 gives
 0.599, the approved coast of about 1.5 report distances; 1.0 gives 0.63. Replay fixtures use the model default 0.6
 and are unchanged.
+
+## 2026-12-14 — dedicated horizontal Pan maps linearly
+
+Symptom: after the slow-glide fix the owner reported horizontal "better but I still see jumping fast and in other
+direction as well". Horizontal Pan comes from the TB800's dedicated horizontal button; the owner usually scrolls
+horizontally with the main wheel by another method, which must not change. Request: "implement the horizontal
+scroll maybe in a less aggressive way? I rather like it more linear, this should not affect the main scroll function".
+
+Evidence (plan `12-13-ring-live-slow-and-bursts`; captures `capture-12-13-2345-horizontal.log`, helper PID `10964`,
+and `capture-12-14-0925-fast.log`): delivery healthy as in the previous entry. Raw Pan arrives in max-rate bursts
+with no ramp: at `23:45:07.996` (seq 1329-1346) a 332 ms pause is followed by 18 reports at 5 ms median spacing,
+logged at 22,094 px/s and 462 px remaining; `09:26:19.241` seq 304-307 is a four-report opposite burst (111, 6, 3,
+5 ms) between same-sign reports. The steepest genuine horizontal spin-up in the captures is 4.1k reports/s² and the
+sustained 4-report maximum 57/s; vertical shows no bursts. A continuous-time spin-up slew was replayed and rejected:
+it trimmed the 18-report run only from 10,499 to 9,989 px/s (default replay config), because a burst lasts 15-90 ms
+and px/unit grew only as `omega^0.25`.
+
+Root cause: since 2026-09-30 horizontal kept a reduced but speed-dependent gain (`gamma = 1 + (g - 1) × 0.25`,
+1.227 at the owner's acceleration) and the shared fast-friction floor (20.9 ms at owner config), so a burst of
+counts the hand did not make mapped up to 57 px/unit (default config) and reached its peak within a few reports.
+
+Change (`RingMotionPlane.h`, `Tests/RingMotionModelTests.c`, `Tests/RingMotionReplay.c`,
+`Tests/ScrollTraces/2026-12-13-raw-horizontal-burst.jsonl`): `MFRingMotionConfigForAxis` gives horizontal
+`accelerationGamma = 1.0` and `fastDecayMinimumSeconds = normalDecaySeconds`. Every Pan count moves
+`pixelsPerUnitAtReferenceSpeed × distanceMultiplier` (35.153 px at the owner's config, the existing stopped-opening
+distance, so no new constant; 20 px at defaults; Sensitivity still scales it), and tau at burst rates settles at
+the normal glide (70.9 ms owner) instead of the fast floor. Slow Pan keeps the cadence-retention glide. This
+supersedes the 2026-09-30 gamma-0.25 rule for horizontal; vertical is unchanged.
+
+Preserved behavior: vertical config is `memcmp`-identical and vertical replay of all three captures is identical
+through the old and new headers. The main wheel's modifier-driven horizontal scrolling never reaches the ring model:
+`Scroll.m:236-238` (`isRegularCustomAcceleration`) requires `effectMod == kMFScrollEffectModificationNone`, so such
+a report falls back with `MFSCROLL_RING_ROUTE ... reason=effect` (`Scroll.m:256-257`) to the TouchAnimator, which
+applies the HorizontalScroll modifier (`Scroll.m:844`, `ScrollModifiers.h:20`). Only raw Consumer Pan
+(`axis=horizontal source=hid`, axis from the CG delta at `Scroll.m:645`) uses the horizontal ring config. Stopped
+openings, the three-pixel visibility rule, atomic reversal cancellation, horizontal reversal frequency reset,
+retention decay, velocity and remaining-area caps, axis independence and resets are unchanged.
+
+Verification (replay of the captures through HEAD and the new header, `peak px/s / distance px`; owner config =
+`MFRingMotionConfigFromUI` with the saved tuning: sensitivity 0.1218, acceleration 0.9089, glide 0.7398, maxSpeed
+0.837, smoothness 0.420, retention 0.599, distance multiplier set so the reference is 35.153 px/unit):
+
+- 18-report burst 23:45:07.996: default 10,499 / 720 → 2,953 / 208; owner 19,667 / 1,330 → 5,263 / 371.
+- 8-report burst 23:44:29.167: owner 16,595 / 498 → 3,857 / 124. 0925 7-report burst seq 332-338: owner
+  16,254 / 593 → 3,392 / 299.
+- Opposite burst 0925 seq 304-307, wrong way: owner 11,093 / 276 → 1,808 / 83; default 4,437 / 148 → 1,005 / 47.
+- Genuine flick 2345 seq 1128-1133: owner 6,902 / 400 → 1,957 / 240; default 3,174 / 240 → 1,095 / 137.
+- Steady slow Pan (30-100 ms gaps, 2345 capture, owner): mean speed p50 938 → 712 px/s; retention p10/p50
+  0.141/0.542 → 0.468/0.597. Fixture `2026-12-13-raw-slow-horizontal` retention 0.407/0.556 → 0.443/0.591.
+- Fixture totals: `2026-09-02-raw-horizontal-pan` outputPx 72.233 → 39.897 (maxRemaining 82.434 → 64.317);
+  `2026-12-13-raw-slow-horizontal` 145.527 → 141.506 (215.588 → 114.301). Vertical fixtures unchanged.
+- New fixture `2026-12-13-raw-horizontal-burst` (seq 1328-1346) asserts exactly 20 px/unit on every report, no
+  velocity or remaining-area cap and peak ≤ 6,000 px/s (2,953; outputPx −340.315 = 19.685 − 360, the 0.315 px being
+  the old-sign tail the reversal cancels). HEAD fails it (20-57.1 px/unit, 10,499 px/s).
+- `./dev.sh scroll-tests` and `./dev.sh build` (Release, `BUILD SUCCEEDED`) pass; `git diff --check` passes. Not
+  deployed; the owner's feel check is plan STEP-05.
+
+Remaining tradeoffs: fast Pan now travels less per count than before (the genuine flick about 40% less distance);
+slow Pan above 5 reports/s travels slightly less per count (24% lower mean speed in the 30-100 ms band at owner
+config). A long sustained Pan burst can still reach the remaining-area or velocity cap, which drops distance
+(none fires in the captured bursts). A one-count opposite flip still moves one count's distance (35 px at owner
+config) at the stopped-opening rate; whether the flip handling of plan STEP-03 is still needed is open.

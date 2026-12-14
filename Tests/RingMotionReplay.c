@@ -88,6 +88,11 @@ static int replay(const char *path) {
     double retentionMaximumGapSeconds = NAN;
     double minimumRetentionP10 = 0.0;
     double minimumRetentionP50 = 0.0;
+    double linearPixelsPerUnit = NAN;
+    double maximumVelocity = INFINITY;
+    double pixelsPerUnitRange[2] = { INFINITY, -INFINITY };
+    double peakVelocity = 0.0;
+    bool capped = false;
 
     while (fgets(line, sizeof(line), file) != NULL) {
         if (lineHasKind(line, "session") && strstr(line, "\"event\":\"reset\"") != NULL) {
@@ -116,6 +121,11 @@ static int replay(const char *path) {
             }
             readNumber(line, "\"minimumP10\":", &minimumRetentionP10);
             readNumber(line, "\"minimumP50\":", &minimumRetentionP50);
+            continue;
+        }
+        if (lineHasKind(line, "expected") && strstr(line, "\"invariant\":\"linear\"") != NULL) {
+            readNumber(line, "\"pixelsPerUnit\":", &linearPixelsPerUnit);
+            readNumber(line, "\"maximumVelocity\":", &maximumVelocity);
             continue;
         }
         if (!lineHasKind(line, "input")) continue;
@@ -168,6 +178,10 @@ static int replay(const char *path) {
             };
         }
         previousUpdate = update;
+        pixelsPerUnitRange[0] = fmin(pixelsPerUnitRange[0], update.pixelsPerUnit);
+        pixelsPerUnitRange[1] = fmax(pixelsPerUnitRange[1], update.pixelsPerUnit);
+        peakVelocity = fmax(peakVelocity, fabs(update.velocityAfterPixelsPerSecond));
+        capped |= update.velocityLimited || update.remainingDistanceLimited;
         inputs += 1;
         previousTimestamp = timestamp;
         hasPreviousTimestamp = true;
@@ -242,6 +256,16 @@ static int replay(const char *path) {
         if (p10 < minimumRetentionP10 || p50 < minimumRetentionP50
             || (minimumRetentionP50 > 0.0 && stoppedCount > 0)) {
             fprintf(stderr, "RingMotionReplay: slow reports pulse in %s\n", path);
+            return 1;
+        }
+    }
+    if (isfinite(linearPixelsPerUnit)) {
+        printf("RingMotionReplay: linear fixture=%s pxPerUnit=[%.6f,%.6f] peakVelocity=%.0f capped=%d\n",
+               path, pixelsPerUnitRange[0], pixelsPerUnitRange[1], peakVelocity, capped);
+        if (fabs(pixelsPerUnitRange[0] - linearPixelsPerUnit) > 1e-9
+            || fabs(pixelsPerUnitRange[1] - linearPixelsPerUnit) > 1e-9
+            || capped || peakVelocity > maximumVelocity) {
+            fprintf(stderr, "RingMotionReplay: Pan is not linear in %s\n", path);
             return 1;
         }
     }
