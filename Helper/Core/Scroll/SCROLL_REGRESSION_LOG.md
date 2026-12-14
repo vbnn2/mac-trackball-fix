@@ -3672,3 +3672,8 @@ Follow-up (plan STEP-04): `ringMotionConfigSnapshot` maps the Slow Smoothness sl
 owner's saved 0.919 gives 0.71 (replay retention about p50 0.65-0.66, p10 0.53-0.54 on both fixtures at 0.70, with a
 coast of about 2.4 report distances instead of 1.5). The slider readout shows that percentage and its hint describes
 slow glide. Config reload already resets the session. The default is to be chosen with the owner in STEP-05.
+
+Follow-up (2026-12-14, owner feel check): "a bit glide too much when release, slow steady scroll is smooth". The slope
+drops to `r = 0.25 + 0.38 x clamp(slowSmoothness, 0, 1)`, so the 0.90 default gives 0.592 and the owner's 0.919 gives
+0.599, the approved coast of about 1.5 report distances; 1.0 gives 0.63. Replay fixtures use the model default 0.6
+and are unchanged.

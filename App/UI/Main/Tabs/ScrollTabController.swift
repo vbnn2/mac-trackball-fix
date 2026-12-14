@@ -169,7 +169,7 @@ class ScrollTabController: NSViewController, NSTextFieldDelegate {
         }
         if keyPath == "Scroll.tuning.slowSmoothness" {
             /// Mirrors the Helper's ring-live mapping: velocity kept until the next slow report.
-            return String(format: "%.0f%%", (0.25 + 0.5 * min(max(value, 0.0), 1.0)) * 100.0)
+            return String(format: "%.0f%%", (0.25 + 0.38 * min(max(value, 0.0), 1.0)) * 100.0)
         }
         if keyPath == "Scroll.tuning.smoothness" {
             /// This is a duration multiplier, not a percentage of an abstract quality. Showing the value used by
