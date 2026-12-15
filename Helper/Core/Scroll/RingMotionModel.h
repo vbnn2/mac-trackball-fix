@@ -441,7 +441,7 @@ static inline MFRingMotionUpdate MFRingMotionApplyReport(
     if (!isFirstReport) {
         /// Keep sparseRetention of the velocity until the next report so slow
         /// reports glide instead of pulsing. A shorter current interval wins
-        /// so acceleration shortens tau on the same report (2026-07-25).
+        /// so acceleration shortens tau on the same report.
         double sparseDecay = hasMeasuredCadence
             ? MFRingMotionClamp(
                 fmin(cadenceEstimate, interval) / -log(config->sparseRetention),
