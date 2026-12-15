@@ -3739,3 +3739,24 @@ slow Pan above 5 reports/s travels slightly less per count (24% lower mean speed
 config). A long sustained Pan burst can still reach the remaining-area or velocity cap, which drops distance
 (none fires in the captured bursts). A one-count opposite flip still moves one count's distance (35 px at owner
 config) at the stopped-opening rate; whether the flip handling of plan STEP-03 is still needed is open.
+
+## 2026-12-15 — TB800 volume ring maps linearly (quarter steps per press)
+
+Symptom: after the linear horizontal Pan landed, the owner reported buttons 9 and 10, which adjust volume, had "the
+same problem with the horizontal scroll". Not a scroll path, logged here because it is the same TB800 burst shape.
+
+Evidence (`capture-12-15-0844-volume-buttons.log` in plan `12-13-ring-live-slow-and-bursts`, helper PID `27243`):
+the TB800 sends keypad +/−, Karabiner maps them to buttons 10/9, and the remaps send volume up/down. One turn is a
+burst of up to 29 presses 20-25 ms apart (`MFSCROLL_TARGET: mouse-down button=9|10`). Replaying the 2026-11-06
+`VolumeStepFilter` (one step per 100 ms, reversal after 300 ms quiet) over the capture: single presses got one full
+step each while 13-press bursts got 3-4, and a lone wrong-way press opening a turn got a full step (08:44:29.384,
+08:44:37.574). Output followed turn duration, not turn distance.
+
+Change (`Actions.m`, `dev.sh`; `VolumeStepFilter.h` and `Tests/VolumeStepFilterTests.c` deleted): every volume
+press posts `kMFVolumeQuarterStepsPerPress = 1.5` quarter steps on average (Option+Shift volume key events, owed
+fractions carried, reset on direction change). A 13-press turn moves about 5 steps, a lone press one quarter step.
+Other system-defined events are unchanged.
+
+Verification: `./dev.sh install` (`BUILD SUCCEEDED`), `./dev.sh scroll-tests` OK; the owner checked quarter steps
+by feel and asked for the 1.5 rate. Remaining tradeoff: a slow one-press-at-a-time turn moves less volume per press
+than the old full step.

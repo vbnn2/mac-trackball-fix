@@ -15,7 +15,6 @@
 #import "Modifiers.h"
 #import "Remap.h"
 #import "Constants.h"
-#import "VolumeStepFilter.h"
 
 #import "Logging.h"
 /*
@@ -358,9 +357,7 @@ static MFMenuCommandState MFMenuCommandStateForShortcut(pid_t pid, NSString *com
             NSNumber *type = actionDict[kMFActionDictKeySystemDefinedEventVariantType];
             NSNumber *flags = actionDict[kMFActionDictKeySystemDefinedEventVariantModifierFlags];
             
-            if (isWantedSystemDefinedEvent(type.unsignedIntValue)) {
-                postSystemDefinedEvent(type.unsignedIntValue, flags.unsignedIntValue);
-            }
+            postSystemDefinedEventSteps(type.unsignedIntValue, flags.unsignedIntValue);
             
         } else if ([actionType isEqualToString:kMFActionDictTypeMouseButtonClicks]) {
             
@@ -394,10 +391,24 @@ static MFMenuCommandState MFMenuCommandStateForShortcut(pid_t pid, NSString *com
 
 #pragma mark - System defined events
 
-static bool isWantedSystemDefinedEvent(MFSystemDefinedEventType type) {
-    if (type != kMFSystemEventTypeVolumeUp && type != kMFSystemEventTypeVolumeDown) return true;
-    static MFVolumeStepFilter filter = {0};
-    return MFVolumeStepFilterAccept(&filter, CACurrentMediaTime(), type == kMFSystemEventTypeVolumeUp ? 1 : -1);
+/// A TB800 ring remapped to buttons sends one press per detent, in bursts of 10+ when turned. A fixed number of quarter
+/// steps per press keeps the volume change proportional to the turn.
+static const double kMFVolumeQuarterStepsPerPress = 1.5;
+
+static void postSystemDefinedEventSteps(MFSystemDefinedEventType type, NSEventModifierFlags modifierFlags) {
+    bool isVolume = type == kMFSystemEventTypeVolumeUp || type == kMFSystemEventTypeVolumeDown;
+    if (!isVolume) {
+        postSystemDefinedEvent(type, modifierFlags);
+        return;
+    }
+    static MFSystemDefinedEventType lastType;
+    static double owedQuarterSteps;
+    if (type != lastType) owedQuarterSteps = 0;
+    lastType = type;
+    owedQuarterSteps += kMFVolumeQuarterStepsPerPress;
+    for (; owedQuarterSteps >= 1; owedQuarterSteps -= 1) {
+        postSystemDefinedEvent(type, modifierFlags | NSEventModifierFlagOption | NSEventModifierFlagShift);
+    }
 }
 
 static void postSystemDefinedEvent(MFSystemDefinedEventType type, NSEventModifierFlags modifierFlags) {
