@@ -1681,3 +1681,39 @@ Other system-defined events are unchanged.
 Verification: `./dev.sh install` (`BUILD SUCCEEDED`), `./dev.sh scroll-tests` OK; the owner checked quarter steps
 by feel and asked for the 1.5 rate. Remaining tradeoff: a slow one-press-at-a-time turn moves less volume per press
 than the old full step.
+
+## 2026-12-29 — WebKit draws the ring's glide itself in Browser and Safari
+
+Symptom: TB800 scrolling in WebKit (the owner's page is Facebook) was visibly less smooth than a Magic Mouse. Request:
+"scroll as smoothly as a Magic Mouse in WebKit".
+
+Evidence: measured with a prototype in a real WebKit view. On a busy page, fast phase-less helper output reached 60 new
+positions/s, the prototype 104 and a Magic Mouse 92. Helper delivery was not the cause.
+
+Root cause: phase-less wheel events move the page only when WebKit handles each one. A scroll with gesture and momentum
+phases plus attached hardware (IOHID) data is drawn by WebKit on every display refresh, also while the page is busy.
+
+Change (`RingWebKitGlide.h`, `RingWebKitGlideOutput.h/.m`, `Scroll.m`, `IOHIDEvent-Reconstructed.h`, `dev.sh`,
+`Tests/RingWebKitGlideTests.c`; plan `12-29-webkit-glide`):
+
+- `sendRingLiveOutput` turns the renderer's output into glides for `com.pixeption.browser` and `com.apple.Safari`.
+  Slow output is a finger drag. Faster output is a momentum glide, restarted after 100 ms or once the ring's speed has
+  left it by 1.4x. The end of a flick is one last glide that WebKit slows down by itself.
+- The app under the pointer is looked up when output starts, and kept until the next start.
+- An open gesture or glide is closed 100 ms after the last output, 900 ms after a flick's last glide, and on every
+  session reset.
+- The sender ID is the physical event's own (field 87); WebKit needs the event service's ID, not the HID device's.
+- Quiet events never use phase "began", because WebKit then holds frames for the page. Every other one sits one point
+  to the side, because WebKit merges equal events. They are posted at the session tap: an event posted at the HID tap
+  can move the pointer to its location.
+
+Preserved behavior: the motion model, renderer, distances and caps are unchanged. Every other app still gets phase-less
+events: Chromium can stall in an open gesture. The TouchAnimator path is unchanged.
+
+Verification: `./dev.sh scroll-tests` and the Release build pass. The model matches the prototype over a replay of
+11,264 recorded inputs, and the built events match it field by field. Live (helper PID `25879`): `webKitGlide=1` over
+Browser and `0` over Chrome, input queue p50 0.6 ms / p95 3.4 / max 4.7, no tap disable or crash report. The owner
+checked slow notches, flicks and reversals and accepted the feel.
+
+Remaining tradeoffs: the speed tables were measured at 120 Hz only. Not checked: horizontal Pan through a glide, long
+sessions, other displays, and the one-point offset at a window or screen edge. Telemetry for Safari was not captured.

@@ -32,6 +32,7 @@
 #import "RingHIDSource.h"
 #import "RingMotionModel.h"
 #import "RingScrollRenderer.h"
+#import "RingWebKitGlideOutput.h"
 #import <stdatomic.h>
 #import <os/lock.h>
 
@@ -60,6 +61,7 @@ static dispatch_queue_t _scrollQueue;
 /// DisplayLink and serial queue so axis, cancellation, and fallback transitions
 /// cannot briefly run two independent output producers.
 static RingScrollRenderer *_ringLiveRenderer;
+static RingWebKitGlideOutput *_webKitGlideOutput;
 static uint64_t _ringLiveGeneration = 1;
 static BOOL _ringLivePathActive;
 
@@ -196,6 +198,7 @@ static void sendRingLiveOutput(int64_t dx,
                                int64_t dy,
                                MFRingAxis resetSubpixelAxes,
                                BOOL startsOutput,
+                               uint64_t senderID,
                                ScrollConfig *config);
 
 /// Must be called on `_scrollQueue`.
@@ -207,6 +210,7 @@ static void ringLiveReset_Unsafe(NSString *reason) {
     if (_ringLiveGeneration == 0) _ringLiveGeneration = 1;
     _ringLivePathActive = NO;
     [_ringLiveRenderer resetToGeneration:_ringLiveGeneration reason:reason];
+    [_webKitGlideOutput finish];
 }
 
 /// Returns YES only when the ring-live renderer has accepted complete
@@ -219,6 +223,7 @@ static BOOL ringLiveTryHandle_Unsafe(MFRingCGObservation observation,
                                      CFTimeInterval timestamp,
                                      double inputQueueDelayMs,
                                      CGDirectDisplayID displayID,
+                                     uint64_t senderID,
                                      ScrollConfig *config) {
 
     NSString *axisName = axis == kMFRingAxisHorizontal
@@ -336,6 +341,7 @@ static BOOL ringLiveTryHandle_Unsafe(MFRingCGObservation observation,
                            verticalPixels,
                            resetSubpixelAxes,
                            startsOutput,
+                           senderID,
                            configSnapshot);
     }];
     return YES;
@@ -384,6 +390,8 @@ static BOOL ringLiveTryHandle_Unsafe(MFRingCGObservation observation,
     _animator = [[TouchAnimator alloc] init];
     _ringLiveRenderer = [[RingScrollRenderer alloc]
         initWithDisplayLink:_animator.displayLink];
+    _webKitGlideOutput = [[RingWebKitGlideOutput alloc]
+        initWithQueue:_animator.displayLink.dispatchQueue];
 
     /// Create initial config instance
     ///     Edit: I don't think this makes sense. `_scrollConfig` will be retrieved as necessary on first consecutive ticks
@@ -949,6 +957,7 @@ static void heavyProcessing(CGEventRef event,
                                  tickTS,
                                  inputQueueDelayMs,
                                  ringDisplayID,
+                                 (uint64_t)CGEventGetIntegerValueField(event, (CGEventField)kMFCGEventFieldSenderID),
                                  _scrollConfig)) {
         CFRelease(event);
         return;
@@ -1953,6 +1962,12 @@ static void sendOutputEvents(int64_t dx, int64_t dy, MFScrollOutputType outputTy
     
 }
 
+/// Limited to apps where glides were tested: Chromium can stall in an open gesture, and other apps gain nothing.
+static BOOL isWebKitGlideTargetUnderPointer(void) {
+    NSString *bundleID = [HelperUtility appUnderMousePointerWithEvent:NULL].bundleIdentifier;
+    return [@[@"com.pixeption.browser", @"com.apple.Safari"] containsObject:bundleID ?: @""];
+}
+
 /// The two TB800 rings are independent physical controls but one routed wheel
 /// device. Emit their display-paced components together so target applications
 /// observe one ordered event stream and the helper retains one output authority.
@@ -1960,7 +1975,17 @@ static void sendRingLiveOutput(int64_t dx,
                                int64_t dy,
                                MFRingAxis resetSubpixelAxes,
                                BOOL startsOutput,
+                               uint64_t senderID,
                                ScrollConfig *config) {
+    static BOOL usesWebKitGlide = NO;
+    if (startsOutput) {
+        usesWebKitGlide = isWebKitGlideTargetUnderPointer();
+        DDLogInfo("MFSCROLL_RING_GLIDE: action=start webKitGlide=%d", usesWebKitGlide);
+    }
+    if (usesWebKitGlide) {
+        [_webKitGlideOutput send_UnsafeWithDx:dx dy:dy senderID:senderID];
+        return;
+    }
     sendOutputEvents(dx,
                      dy,
                      kMFScrollOutputTypeContinuousScroll,

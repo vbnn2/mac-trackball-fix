@@ -198,6 +198,11 @@ do_scroll_tests() {
     -o "$test_dir/ring-motion-replay"
   "$test_dir/ring-motion-replay" Tests/ScrollTraces/*.jsonl
 
+  clang -std=c11 -Wall -Wextra -Werror \
+    Tests/RingWebKitGlideTests.c \
+    -o "$test_dir/ring-webkit-glide-tests"
+  "$test_dir/ring-webkit-glide-tests"
+
   python3 Tests/RingCaptureAnalyzerTests.py
 
   rm -rf "$test_dir"
