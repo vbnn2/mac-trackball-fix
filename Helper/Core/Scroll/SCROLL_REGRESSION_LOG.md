@@ -23,8 +23,8 @@ Older references:
   slow cadence on the same report.
 - An animator's requested-running state is not proof that display callbacks are alive.
 - Animated sessions must send their terminal phase. Do not strand an application in a synthetic gesture session.
-- App changes, modifier/config changes, mouse-down resets, and display changes must not carry stale animation state
-  into the next target.
+- App changes, modifier/config changes, and display changes must not carry stale animation state into the next target.
+- A click must not disturb ring scrolling (2026-12-29).
 - Keep maximum output rate, initial distance, and retained carry separately bounded. Do not create a delayed distance
   reservoir.
 
@@ -64,8 +64,9 @@ them in git at `4f31a5aa5`). These rules from them still protect code that runs:
   async, one running and one waiting; stale-generation and backlogged frames are dropped. Never sync-wait inside the
   CoreVideo callback (lock inversion).
 - **Session reset** (`Scroll.m`, `ScrollConfig.swift`). The target is the window under the pointer: the event field,
-  or `NSWindow windowNumberAtPoint` when TB800 HID leaves it zero. A window or bundle change, mouse-down, modifier
-  change (sampled on every physical report) or config reload resets the session before analysis: end the synthetic
+  or `NSWindow windowNumberAtPoint` when TB800 HID leaves it zero. A window or bundle change, modifier change
+  (sampled on every physical report), config reload, or a mouse-down outside ring-live (effects and other
+  TouchAnimator scrolling, 2026-12-29) resets the session before analysis: end the synthetic
   phase, release any synthetic Command key, clear animator and analyzer state, then process the same report.
   Direction cancellation runs for custom and System acceleration and keeps the current tick.
 - **Zoom lifecycle** (`Scroll.m:110-190`, `SwitchMaster.swift:412-436`). The zoom phase belongs to the physical
@@ -1717,3 +1718,29 @@ checked slow notches, flicks and reversals and accepted the feel.
 
 Remaining tradeoffs: the speed tables were measured at 120 Hz only. Not checked: horizontal Pan through a glide, long
 sessions, other displays, and the one-point offset at a window or screen edge. Telemetry for Safari was not captured.
+
+## 2026-12-29 — a click no longer interrupts ring scrolling
+
+Symptom: "after gliding and click, it pauses a bit then continue to gliding, I think click should not affect the
+gliding".
+
+Evidence (helper PID `25879`): the ring was still spinning at each click. At `23:26:14.101` a left mouse-down reset the
+session while the ring sent a report every 38-54 ms. The next report opened as a first report: velocity went from
+5,785 px/s to the normal opening and was back at only 1,906 px/s 44 ms later. `23:26:20.138` and `23:26:21.900` show
+the same shape. Queue and display telemetry were healthy.
+
+Root cause: every mouse-down called `resetState_Unsafe()`, to mirror a trackpad, where a press ends the momentum. A
+free-spinning ring keeps reporting after the click, so the reset could only cause a notch, not a stop.
+
+Change (`Scroll.m`): mouse-down does nothing while ring-live owns scrolling. This replaces the mouse-down reset rule
+for the ring, at the owner's request.
+
+Preserved behavior: a new window or app still resets on its first report, so nothing carries over to a new target.
+Effects and other TouchAnimator scrolling still reset on mouse-down, which also ends an open zoom phase.
+
+Verification: `./dev.sh scroll-tests` and the Release build pass. The owner accepted it by feel. Capture of that check
+(helper PID `57719`, `23:28:47-23:28:56`): 179/179 reports paired, 7 reversals, no session reset after the first report,
+first output p50 4.0 ms / p95 9.0, queue p50 0.7 ms / p95 3.5, maximum frame gap 8.333 ms, no tap disable or recovery.
+
+Remaining tradeoffs: a click no longer cuts short a coast after the ring has stopped, in any app. A click that brings
+another app to the front still resets once, through the app-change rule. Clicks during ring-live are no longer logged.

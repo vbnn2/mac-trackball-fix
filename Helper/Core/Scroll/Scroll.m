@@ -561,14 +561,15 @@ static CGEventRef eventTapCallback(CGEventTapProxy proxy, CGEventType type, CGEv
     }
 
     /// A click or drag changes which view owns the next scroll gesture, even when the frontmost bundle identifier
-    /// stays the same. End the old session on the scroll queue, preserving event order with future wheel input, and
-    /// pass the button event through untouched. This also mirrors trackpad behavior: pressing the pointer cancels
-    /// any scroll momentum which was still active.
+    /// stays the same. End an animated effect session on the scroll queue, preserving event order with future wheel
+    /// input, and pass the button event through untouched. Ring scrolling continues: the ring may still be spinning,
+    /// and a reset would restart it from a slow opening. A new target window still resets it on its next report.
     if (type == kCGEventLeftMouseDown
         || type == kCGEventRightMouseDown
         || type == kCGEventOtherMouseDown) {
         int64_t buttonNumber = CGEventGetIntegerValueField(event, kCGMouseEventButtonNumber) + 1;
         dispatch_async(_scrollQueue, ^{
+            if (_ringLivePathActive) return;
             DDLogInfo("MFSCROLL_TARGET: mouse-down button=%lld action=reset-session",
                        buttonNumber);
             resetState_Unsafe();
