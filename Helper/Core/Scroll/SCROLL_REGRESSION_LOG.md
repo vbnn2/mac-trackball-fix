@@ -1744,3 +1744,40 @@ first output p50 4.0 ms / p95 9.0, queue p50 0.7 ms / p95 3.5, maximum frame gap
 
 Remaining tradeoffs: a click no longer cuts short a coast after the ring has stopped, in any app. A click that brings
 another app to the front still resets once, through the app-change rule. Clicks during ring-live are no longer logged.
+
+## 2026-12-30 — slow turning after a flick is followed again in Browser and Safari
+
+Symptom: found by a code review of the 2026-12-29 WebKit glide, not reported by the owner. After a fast flick, slow
+turning the same way moved nothing for as long as it lasted. A reset also carried the old speed into the next gesture.
+
+Evidence: a replay of 21 fast reports and then slow ones through the motion model and the glide policy. Reports every 150
+and 200 ms, and horizontal ones every 100 ms, gave 312, 183 and 376 renderer pixels and no WebKit step at all. The two
+captures of `23:27-23:30` (helper PIDs `25879` and `57719`) show that a freely spinning ring sends 1-4 more reports
+70-150 ms apart while WebKit draws the last glide of a flick.
+
+Root cause: during that last glide, output that looked like a fading tail was dropped, and one or two pixels per frame
+always looks like one. `MFWebKitGlideFinish` kept the followed and peak speed, direction and last report time.
+
+Change (`RingWebKitGlide.h`, `RingWebKitGlideOutput.h/.m`, `Scroll.m`, `Tests/RingWebKitGlideTests.c`):
+
+- The policy is told which output comes from a new ring report. The first report after WebKit's last glide has run its
+  measured 776 ms ends it and is followed at once. Any output of the other ring ends it immediately, also when it is
+  smaller than the fading tail. The last glide starts only once the other ring is still, and neither a flick's speed nor
+  its peak passes to the other ring.
+- Finishing clears the whole glide state. The first glide no longer divides by a zero speed.
+
+Rejected: ending the last glide on any new report. The spinning ring's own reports would then cut off every flick ending.
+
+Preserved behavior: a reversal or faster turning still ends the last glide at once. The coast that is left after it, with
+no new report, still moves nothing. The motion model and renderer are unchanged.
+
+Verification: `./dev.sh scroll-tests` and the Release build pass; the three new tests fail on the old policy. The replay
+above now starts moving after 757, 807 and 7 ms. Of 66 recorded flick endings, 65 are unchanged and one ends 16 ms
+sooner. In 12,600 simulated overlaps of a vertical flick with Pan, horizontal pixels in frames without a step fell from
+61,657 to 0. In 151,200 more with Pan reports 5-50 ms apart, too slow to be a flick alone, none gets a last glide from
+the vertical flick. The owner accepted it by feel on 2026-12-30 (helper PID `94524`). The last two minutes of that session
+hold 224 vertical reports with 17 reversals: input to first output p50 5.2 ms / p95 9.0, maximum frame gap 8.333 ms. They
+hold no horizontal report, so Pan after a flick is proved by the simulation and tests only.
+
+Remaining tradeoffs: slow turning that starts within the 776 ms is not followed until the first report after them; WebKit's
+glide moves the page meanwhile. Momentum is still replaced without a stop, and a coast is still not tied to its window.

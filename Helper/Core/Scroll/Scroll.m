@@ -199,6 +199,7 @@ static void sendRingLiveOutput(int64_t dx,
                                MFRingAxis resetSubpixelAxes,
                                BOOL startsOutput,
                                uint64_t senderID,
+                               uint64_t sequence,
                                ScrollConfig *config);
 
 /// Must be called on `_scrollQueue`.
@@ -342,6 +343,7 @@ static BOOL ringLiveTryHandle_Unsafe(MFRingCGObservation observation,
                            resetSubpixelAxes,
                            startsOutput,
                            senderID,
+                           observation.sequence,
                            configSnapshot);
     }];
     return YES;
@@ -1977,6 +1979,7 @@ static void sendRingLiveOutput(int64_t dx,
                                MFRingAxis resetSubpixelAxes,
                                BOOL startsOutput,
                                uint64_t senderID,
+                               uint64_t sequence,
                                ScrollConfig *config) {
     static BOOL usesWebKitGlide = NO;
     if (startsOutput) {
@@ -1984,7 +1987,7 @@ static void sendRingLiveOutput(int64_t dx,
         DDLogInfo("MFSCROLL_RING_GLIDE: action=start webKitGlide=%d", usesWebKitGlide);
     }
     if (usesWebKitGlide) {
-        [_webKitGlideOutput send_UnsafeWithDx:dx dy:dy senderID:senderID];
+        [_webKitGlideOutput send_UnsafeWithDx:dx dy:dy senderID:senderID sequence:sequence];
         return;
     }
     sendOutputEvents(dx,

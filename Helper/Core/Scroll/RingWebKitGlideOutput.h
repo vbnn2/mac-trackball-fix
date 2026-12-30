@@ -15,8 +15,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (instancetype)initWithQueue:(dispatch_queue_t)queue NS_DESIGNATED_INITIALIZER;
 - (instancetype)init NS_UNAVAILABLE;
 
-/// Must be called on the queue. The glide closes by itself once the output stops.
-- (void)send_UnsafeWithDx:(int64_t)dx dy:(int64_t)dy senderID:(uint64_t)senderID;
+/// Must be called on the queue. The glide closes by itself once the output stops. The sequence is that of the ring
+/// report the output comes from.
+- (void)send_UnsafeWithDx:(int64_t)dx dy:(int64_t)dy senderID:(uint64_t)senderID sequence:(uint64_t)sequence;
 
 /// Closes an open gesture or glide after the work already on the queue.
 - (void)finish;

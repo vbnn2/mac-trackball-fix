@@ -110,6 +110,7 @@ static CGEventRef createEvent(MFWebKitGlideStep step, uint64_t senderID) {
     dispatch_source_t _finishTimer;
     MFWebKitGlide _glide;
     uint64_t _senderID;
+    uint64_t _lastSequence;
 }
 
 - (instancetype)initWithQueue:(dispatch_queue_t)queue {
@@ -125,9 +126,12 @@ static CGEventRef createEvent(MFWebKitGlideStep step, uint64_t senderID) {
     return self;
 }
 
-- (void)send_UnsafeWithDx:(int64_t)dx dy:(int64_t)dy senderID:(uint64_t)senderID {
+- (void)send_UnsafeWithDx:(int64_t)dx dy:(int64_t)dy senderID:(uint64_t)senderID sequence:(uint64_t)sequence {
+    bool isNewRingReport = sequence != _lastSequence;
+    _lastSequence = sequence;
     _senderID = senderID;
-    [self post_Unsafe:MFWebKitGlideReport(&_glide, dx, dy, clock_gettime_nsec_np(CLOCK_UPTIME_RAW))];
+    [self post_Unsafe:MFWebKitGlideReport(
+        &_glide, dx, dy, isNewRingReport, clock_gettime_nsec_np(CLOCK_UPTIME_RAW))];
     int64_t delay = _glide.isSettling ? kMFSettlingBeforeFinishNs : kMFSilenceBeforeFinishNs;
     dispatch_source_set_timer(_finishTimer, dispatch_time(DISPATCH_TIME_NOW, delay), DISPATCH_TIME_FOREVER, NSEC_PER_MSEC);
 }

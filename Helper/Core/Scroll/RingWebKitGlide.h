@@ -50,6 +50,7 @@ typedef struct {
     bool isTouching;
     bool isGliding;
     bool isSettling;
+    bool isVertical;
     int direction;
     double speed;
     double followedSpeed;
@@ -66,6 +67,8 @@ static const double kMFWebKitTouchBelow = 3;
 static const double kMFWebKitFlickAbove = 60;
 static const double kMFWebKitSettleBelow = 14;
 static const double kMFWebKitSettleBoost = 1.3;
+/// How long WebKit's own last glide moves the page.
+static const uint64_t kMFWebKitSettleNs = 776 * 1000 * 1000;
 static const double kMFWebKitEarlyRestartRatio = 1.4;
 static const uint64_t kMFWebKitEarliestRestartNs = 24 * 1000 * 1000;
 static const uint64_t kMFWebKitRestartNs = 100 * 1000 * 1000;
@@ -129,7 +132,10 @@ static inline void MFWebKitAddSettlingGlide(MFWebKitGlideSteps *out, int64_t dx,
     MFWebKitAddHardwareStep(out, kMFWebKitGlideStart, dx, dy, delta, 0, false);
 }
 
-static inline MFWebKitGlideSteps MFWebKitGlideReport(MFWebKitGlide *glide, int64_t dx, int64_t dy, uint64_t ns) {
+/// A freely spinning ring keeps reporting while it slows down, so a new report ends the last glide of a flick only once
+/// WebKit has finished drawing it.
+static inline MFWebKitGlideSteps MFWebKitGlideReport(MFWebKitGlide *glide, int64_t dx, int64_t dy,
+                                                     bool isNewRingReport, uint64_t ns) {
     MFWebKitGlideSteps out = {0};
     uint64_t gapNs = ns - (ns < glide->lastReportNs ? ns : glide->lastReportNs);
     glide->lastReportNs = ns;
@@ -139,17 +145,23 @@ static inline MFWebKitGlideSteps MFWebKitGlideReport(MFWebKitGlide *glide, int64
     int sign = (main > 0) - (main < 0);
     double size = (double)llabs(main);
     bool isReversed = sign * glide->direction < 0;
+    bool isNewAxis = glide->direction != 0 && isVertical != glide->isVertical;
     if (sign != 0) glide->direction = sign;
+    bool isOtherRingTurned = glide->isVertical ? dx != 0 : dy != 0;
+    glide->isVertical = isVertical;
 
     glide->followedSpeed = isReversed || gapNs > 100 * 1000 * 1000 ? size : glide->followedSpeed * 0.6 + size * 0.4;
-    glide->speed = isReversed ? size : glide->speed * 0.7 + size * 0.3;
-    glide->peakSpeed = isReversed || gapNs > 150 * 1000 * 1000 ? glide->speed : fmax(glide->peakSpeed, glide->speed);
+    glide->speed = isReversed || isNewAxis ? size : glide->speed * 0.7 + size * 0.3;
+    bool isNewFlick = isReversed || isNewAxis || gapNs > 150 * 1000 * 1000;
+    glide->peakSpeed = isNewFlick ? glide->speed : fmax(glide->peakSpeed, glide->speed);
 
     if (glide->isSettling) {
         bool isSlowedOnPurpose = ns - glide->glideStartNs > 250 * 1000 * 1000 && glide->speed > glide->settleSpeed * 0.7;
         glide->lowestSettlingSpeed = fmin(glide->lowestSettlingSpeed, glide->speed);
         bool isFading = glide->speed < glide->lowestSettlingSpeed * 1.25 + 1;
-        if (!isReversed && !isSlowedOnPurpose && gapNs < 150 * 1000 * 1000 && isFading) return out;
+        bool isFollowedAgain = isNewRingReport && ns - glide->glideStartNs >= kMFWebKitSettleNs;
+        if (!isReversed && !isOtherRingTurned && !isFollowedAgain && !isSlowedOnPurpose
+            && gapNs < 150 * 1000 * 1000 && isFading) return out;
         glide->isSettling = false;
         glide->isGliding = false;
         glide->isTouching = true;
@@ -160,7 +172,7 @@ static inline MFWebKitGlideSteps MFWebKitGlideReport(MFWebKitGlide *glide, int64
     }
 
     if (glide->peakSpeed >= kMFWebKitFlickAbove && !isReversed && glide->isGliding
-        && glide->speed < kMFWebKitSettleBelow) {
+        && (dx == 0 || dy == 0) && glide->speed < kMFWebKitSettleBelow) {
         glide->isSettling = true;
         glide->settleSpeed = glide->speed;
         glide->lowestSettlingSpeed = glide->speed;
@@ -179,7 +191,7 @@ static inline MFWebKitGlideSteps MFWebKitGlideReport(MFWebKitGlide *glide, int64
 
     uint64_t ageNs = ns - glide->glideStartNs;
     double wanted = fmax(glide->followedSpeed, 1);
-    bool hasLeftGlide = ageNs >= kMFWebKitEarliestRestartNs
+    bool hasLeftGlide = glide->isGliding && ageNs >= kMFWebKitEarliestRestartNs
         && fmax(wanted / glide->glideSpeed, glide->glideSpeed / wanted) > kMFWebKitEarlyRestartRatio;
     if (glide->isGliding && !isReversed && ageNs < kMFWebKitRestartNs && !hasLeftGlide) {
         MFWebKitAddStep(&out, kMFWebKitGlideContinue, dx, dy);
@@ -199,10 +211,7 @@ static inline MFWebKitGlideSteps MFWebKitGlideFinish(MFWebKitGlide *glide) {
     MFWebKitGlideSteps out = {0};
     if (glide->isGliding) MFWebKitAddStep(&out, kMFWebKitGlideStop, 0, 0);
     else if (glide->isTouching) MFWebKitAddStep(&out, kMFWebKitGlideFingerLift, 0, 0);
-    glide->isGliding = false;
-    glide->isTouching = false;
-    glide->isSettling = false;
-    glide->speed = 0;
+    *glide = (MFWebKitGlide){0};
     return out;
 }
 
