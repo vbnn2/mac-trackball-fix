@@ -147,14 +147,14 @@ NSString *MFCGDisplayChangeSummaryFlags_ToString(CGDisplayChangeSummaryFlags fla
         _displayLinkQueue = dispatch_queue_create("com.nuebling.mac-mouse-fix.helper.display-link", attrs); /// TODO: Remove .helper from the queue name. This is used in the mainApp, too.
         
         /// Setup internal CVDisplayLink
-        [self setUpNewDisplayLinkWithActiveDisplays];
+        ///     If there's no active display yet, the outdated flag makes the next start create it.
+        _displayLinkIsOutdated = ![self setUpNewDisplayLinkWithActiveDisplays];
         
         /// Init displaysUnderMousePointer cache
         _previousDisplaysUnderMousePointer = malloc(sizeof(CGDirectDisplayID) * 2);
         /// ^ Why 2? - see `setDisplayToDisplayUnderMousePointerWithEvent:`
         
-        /// Init `_displayLinkIsOutdated` flag
-        _displayLinkIsOutdated = NO;
+        /// Init refresh state
         _displayLinkRefreshInFlight = NO;
         _startRequestedWhileRefreshInFlight = NO;
         _lifecycleGeneration = 0;
@@ -170,7 +170,14 @@ NSString *MFCGDisplayChangeSummaryFlags_ToString(CGDisplayChangeSummaryFlags fla
     return self;
 }
 
-- (void)setUpNewDisplayLinkWithActiveDisplays {
+static BOOL hasActiveDisplay(void) {
+    uint32_t count = 0;
+    CGError err = CGGetActiveDisplayList(0, NULL, &count);
+    return err != kCGErrorSuccess || count > 0;
+}
+
+/// Returns NO and leaves `_displayLink` NULL while no display is active, e.g. when the screen is asleep.
+- (BOOL)setUpNewDisplayLinkWithActiveDisplays {
     
     /// Discussion
     ///     - Should be called `setupNew*CV*DisplayLink...` [Apr 2025] 
@@ -220,11 +227,16 @@ NSString *MFCGDisplayChangeSummaryFlags_ToString(CGDisplayChangeSummaryFlags fla
             bool valid = (ret == kCVReturnSuccess) && (ret2 == kCVReturnSuccess) && (_displayLink != NULL);
             if (valid) {
                 DDLogDebug("DisplayLink.m: (%@) Created CVDisplayLink (%@) on try %d", [self identifier], _displayLink, i);
-                return;
+                return YES;
             }
             
             CVDisplayLinkRelease(_displayLink);
             _displayLink = NULL; /// I'm pretty sure CVDisplayLinkCreateWithActiveCGDisplays() always overrides the `_displayLink` to be either NULL or valid. If it sometimes leaves the value untouched, then we'd have to set it to NULL after releasing to prevent use-after-free.
+
+            if (!hasActiveDisplay()) {
+                DDLogInfo("MFSCROLL_DISPLAY: action=create-skipped reason=no-active-display result=%d", ret);
+                return NO;
+            }
         }
         
         mfabort("DisplayLink.m: (%@) Failed to create CVDisplayLink (%@) after %d tries. Last codes: (%@, %@)", [self identifier], _displayLink, max_tries, MFCVReturn_ToString(ret), MFCVReturn_ToString(ret2));
@@ -303,12 +315,15 @@ NSString *MFCGDisplayChangeSummaryFlags_ToString(CGDisplayChangeSummaryFlags fla
         /// link in this main-queue start block instead. It runs after a queued stale-link stop and immediately before
         /// `CVDisplayLinkStart`, preserving their required ordering without blocking the display-link queue.
         CVReturn refreshResult = kCVReturnSuccess;
+        BOOL hasDisplayLink = YES;
         if (refreshBeforeStart) {
-            [self setUpNewDisplayLinkWithActiveDisplays];
+            hasDisplayLink = [self setUpNewDisplayLinkWithActiveDisplays];
 
-            refreshResult = refreshDisplayID != 0
-                ? CVDisplayLinkSetCurrentCGDisplay(self->_displayLink, refreshDisplayID)
-                : kCVReturnSuccess;
+            if (!hasDisplayLink) {
+                refreshResult = kCVReturnInvalidDisplay;
+            } else if (refreshDisplayID != 0) {
+                refreshResult = CVDisplayLinkSetCurrentCGDisplay(self->_displayLink, refreshDisplayID);
+            }
             DDLogInfo("MFSCROLL_DISPLAY: action=refresh-before-start link=%{public}@ display=%u result=%d",
                        [self identifier],
                        refreshDisplayID,
@@ -325,7 +340,7 @@ NSString *MFCGDisplayChangeSummaryFlags_ToString(CGDisplayChangeSummaryFlags fla
         int64_t maxAttempts = 100;
         BOOL startFailed = NO;
         
-        while (true) {
+        while (hasDisplayLink) {
             CVReturn rt = CVDisplayLinkStart(self->_displayLink); /// This locks until the displayLinkCallback is done
             if (rt == kCVReturnSuccess) {
                 DDLogInfo("MFSCROLL_DISPLAY: action=start link=%{public}@ display=%u attempts=%lld result=%d",
@@ -589,8 +604,7 @@ NSString *MFCGDisplayChangeSummaryFlags_ToString(CGDisplayChangeSummaryFlags fla
     
     double t = CVDisplayLinkGetActualOutputVideoRefreshPeriod(_displayLink);
     if (t == 0) {
-        CVTime tCV = CVDisplayLinkGetNominalOutputVideoRefreshPeriod(_displayLink);
-        t = (tCV.timeValue / (double)tCV.timeScale);
+        t = [self nominalTimeBetweenFrames];
     }
     return t;
 }
@@ -602,6 +616,8 @@ NSString *MFCGDisplayChangeSummaryFlags_ToString(CGDisplayChangeSummaryFlags fla
 
 - (CFTimeInterval)nominalTimeBetweenFrames {
     CVTime t = CVDisplayLinkGetNominalOutputVideoRefreshPeriod(_displayLink);
+    BOOL isKnown = t.timeValue > 0 && t.timeScale > 0; /// Both are 0 while there's no CVDisplayLink
+    if (!isKnown) return 1.0 / 60.0;
     return (t.timeValue / (double)t.timeScale);
 }
 

@@ -60,7 +60,9 @@ them in git at `4f31a5aa5`). These rules from them still protect code that runs:
   input finds no callback for over 100 ms, stop the link, drop the stale tail and phase, and cold-start that same
   report (`recover-stall`). A cold start without a first callback has a 110 ms watchdog, at most 3 restarts, then
   aborts to a stopped state (`watchdog-cold-*`). A display reconfiguration marks the link outdated on the link queue
-  and the link is rebuilt just before its next start, never mid-animation (`refresh-before-start`). Callbacks are
+  and the link is rebuilt just before its next start, never mid-animation (`refresh-before-start`). While no display
+  is active there is no link: creating it is skipped (`create-skipped`), the link stays outdated and the next start
+  tries again (2026-12-30). A failed creation with an active display still aborts the helper. Callbacks are
   async, one running and one waiting; stale-generation and backlogged frames are dropped. Never sync-wait inside the
   CoreVideo callback (lock inversion).
 - **Session reset** (`Scroll.m`, `ScrollConfig.swift`). The target is the window under the pointer: the event field,
@@ -1781,3 +1783,35 @@ hold no horizontal report, so Pan after a flick is proved by the simulation and 
 
 Remaining tradeoffs: slow turning that starts within the 776 ms is not followed until the first report after them; WebKit's
 glide moves the page meanwhile. Momentum is still replaced without a stop, and a coast is still not tied to its window.
+
+## 2026-12-30 — the helper no longer crashes when it starts while the screen is asleep
+
+Symptom: started while the screen slept, the helper crashed every 10 s until the screen woke. Earlier entries (2026-09-01,
+2026-09-02, 2026-09-04) recorded the same crash as an environment problem.
+
+Evidence: 69 crash reports of one night (`Mac Mouse Fix Helper-2026-12-30-*.ips`), all from `Scroll load_Manual` through
+`TouchAnimatorBase.init` to the `mfabort` in `DisplayLink.m`. The system log shows `invalid display count (0)`.
+
+Root cause: `CVDisplayLinkCreateWithActiveCGDisplays` returns `-6661` while no display is active, on every retry, and the
+code aborted after 20 tries. By the code, a running helper could abort the same way in `refresh-before-start`.
+
+Change (`Shared/Animation/DisplayLink.m`):
+
+- When creation fails and `CGGetActiveDisplayList` reports no display, the setup returns NO and leaves the link NULL. The
+  abort stays for a failure with an active display, the case it was added for.
+- Init then marks the link outdated, so the next start creates it. A start that still finds no display skips binding and
+  the 100 start attempts, and marks the link outdated again.
+- The nominal frame time is 1/60 s while there is no link, instead of 0/0. No current caller reads it without a link.
+
+Preserved behavior: with an active display, creation, refresh, start, stall recovery and the cold-start watchdog are
+unchanged. No second link, timer or wait inside the CoreVideo callback was added.
+
+Verification: `./dev.sh scroll-tests` and the Release build pass. A throwaway harness compiled the real `DisplayLink.m` with
+a switch that hides the displays. The old file aborts at init. The new one survives init and two starts without a display,
+delivers 59 frames in 0.5 s after the wake, survives losing the display again, and recovers a start that was pending across
+the wake. Both abort when creation fails with an active display. Installed as helper PID `68193`: ring-live and the TB800
+attached, no new crash report.
+
+Remaining tradeoffs: not yet checked with a display that is really asleep. Launch steps after the scroll engine were only
+read, not run, without a display. Scrolling posted while no display is active is dropped after the watchdog's restarts.
+`PointerFreeze.m:404` reads `NSScreen.screens[0]` and would still throw if a pointer freeze is drawn without a display.
